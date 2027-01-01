@@ -1,7 +1,7 @@
 // DOM controller: wires the pure modules to the page.
 
 import { ASSETS, LEVERAGE_DEFAULT_CAP, LEVERAGE_STORAGE_KEY, LEVERAGE_UI_MAX, MAINNET_PHRASE, MAX_COST_STORAGE_KEY, NETWORKS, QUOTE_MAX_AGE_MS, SESSION_TTL_SEC, TICKER_REFRESH_MS, type Asset, type NetworkId } from "../config.ts";
-import { DeriveClient, type Status } from "../net/client.ts";
+import { DeriveClient, DeriveRpcError, type Status } from "../net/client.ts";
 import { ensureChain, friendlyWalletError, walletSigner, type ActionSigner, type Eip1193 } from "../net/signer.ts";
 import { cancelOrder, closePosition, closeSpread, placeSpread, preTradeCheck, type PreTrade, type SpreadResult } from "../net/trader.ts";
 import { registerSessionKey, revokeSessionKey, sessionKeyUsable, sessionSigner, type SessionKeyHandle } from "../net/sessionKey.ts";
@@ -34,6 +34,9 @@ import { expiriesFor, liveQuote, pickTargets, smileFor, spotOf, targetsFor } fro
 import { confirmState } from "../lib/guards.ts";
 import { escapeHtml as h, money, price, signedMoney, usd2, type ExpiryLabel } from "../lib/format.ts";
 import { createShell, type FindMarket } from "../start/shell.ts";
+import { createDeribitFeed } from "../venues/options/deribit.ts";
+import { createDeltaFeed } from "../venues/options/delta.ts";
+import { feedMarket, type FeedMarket } from "../venues/options/market.ts";
 import { profitAt } from "../lib/payoff.ts";
 import { yearsUntil } from "../lib/pricing.ts";
 import { chartSvg, ringHtml, specOf, depositSheetHtml, historyHtml, oneTapHtml, planHtml, portfolioHtml, resultHtml, reviewHtml, withdrawSheetHtml } from "./views.ts";
@@ -160,8 +163,8 @@ export function startApp(opts: AppOptions = {}) {
         instLoaded[a] = true;
         if (a === S.asset) syncExpiries();
       })
-      .catch(() => {
-        if (g === gen) instLoaded[a] = true;
+      .catch((e) => {
+        if (g === gen && e instanceof DeriveRpcError) instLoaded[a] = true; // refused: not sold here. Anything else is retried
       });
   }
 
@@ -1262,7 +1265,7 @@ export function startApp(opts: AppOptions = {}) {
           loadCurrencies();
           loadUniverses();
           ASSETS.forEach(loadPerp);
-          if (!inst[S.asset]) loadInstruments(S.asset);
+          for (const a of ASSETS) if (!inst[a]) loadInstruments(a); // so coins with nothing on sale are not offered
           if (S.expiryKey) fetchTk(S.asset, S.expiryKey, true);
           if (W.st === "on" && W.session) void loadSubs();
           perps.onOpen();
@@ -1334,6 +1337,9 @@ export function startApp(opts: AppOptions = {}) {
     ASSETS.forEach(loadPerp);
   }, 300_000);
   setInterval(() => {
+    if (wsStatus === "open") for (const a of ASSETS) if (!instLoaded[a]) loadInstruments(a);
+  }, 15_000);
+  setInterval(() => {
     if (W.st === "on" && !R.busy) void loadSubs();
   }, 30_000);
 
@@ -1382,18 +1388,8 @@ export function startApp(opts: AppOptions = {}) {
 
   // ---------- start screen ----------
   // Real prices are look-only here: orders from this screen go to the practice network.
-  const market: FindMarket = {
+  const derivePrices: FeedMarket = {
     coins: () => ASSETS.filter((a) => !instLoaded[a] || (inst[a]?.length ?? 0) > 0).map((id) => ({ id, price: spotFor(id) })),
-    enter: () => {
-      if (W.st === "none") market.setReal(true); // switching networks signs the wallet out, so not when one is connected
-    },
-    real: () => net === "mainnet",
-    setReal: (real) => {
-      if (real === (net === "mainnet")) return;
-      setNet(real ? "mainnet" : "testnet");
-      lookedAtReal = real;
-      renderBal();
-    },
     status: () => {
       const e = curTk(), where = net === "mainnet" ? "real prices" : "practice prices";
       if (wsStatus !== "open") return { ok: false, text: wsStatus === "connecting" ? "Connecting to Derive…" : "Can’t reach Derive. Trying again…" };
@@ -1411,7 +1407,7 @@ export function startApp(opts: AppOptions = {}) {
     picks: (dir, key) => {
       const e = TK[tkKey(S.asset, key)], sp = e ? spotOf(e.tk).spot : null, ex = expiries().find((x) => x.key === key);
       if (!e || !sp || !ex) return [];
-      return pickTargets(market.targets(dir, key), smileFor(inst[S.asset] ?? [], e.tk, key, dir === "up" ? "C" : "P"), sp, dir, yearsUntil(ex.expiryMs, now()));
+      return pickTargets(derivePrices.targets(dir, key), smileFor(inst[S.asset] ?? [], e.tk, key, dir === "up" ? "C" : "P"), sp, dir, yearsUntil(ex.expiryMs, now()));
     },
     want: (w) => {
       const asset = ASSETS.find((a) => a === w.coin) ?? "ETH";
@@ -1425,8 +1421,43 @@ export function startApp(opts: AppOptions = {}) {
       const spec = specOf(q.quote);
       return { quote: q.quote, fail: null, bookLimited: q.bookLimited, profitAt: (x) => profitAt(spec, x) };
     },
+  };
+  // Deribit and Delta India are prices only. Nothing connects to them until they are picked.
+  const redraw = () => {
+    if (view === "start") shell.render();
+  };
+  const DERIVE = { id: "derive", name: "Derive" };
+  const feeds = [createDeribitFeed(now, redraw), createDeltaFeed(now, redraw)].map((f) => ({ id: f.id as string, name: f.name, market: feedMarket(f, now) }));
+  let feed: (typeof feeds)[number] | null = null;
+  const prices = () => feed?.market ?? derivePrices;
+  const market: FindMarket = {
+    exchanges: () => [DERIVE, ...feeds.map(({ id, name }) => ({ id, name }))],
+    exchange: () => feed ?? DERIVE,
+    setExchange: (id) => {
+      feed = feeds.find((f) => f.id === id) ?? null;
+    },
+    enter: () => {
+      if (W.st === "none") market.setReal(true); // switching networks signs the wallet out, so not when one is connected
+    },
+    real: () => feed !== null || net === "mainnet",
+    setReal: (real) => {
+      if (feed && real) return;
+      feed = null; // only Derive has a practice network here
+      if (real === (net === "mainnet")) return;
+      setNet(real ? "mainnet" : "testnet");
+      lookedAtReal = real;
+      renderBal();
+    },
+    coins: () => prices().coins(),
+    status: () => prices().status(),
+    spot: () => prices().spot(),
+    expiries: () => prices().expiries(),
+    targets: (dir, key) => prices().targets(dir, key),
+    picks: (dir, key) => prices().picks(dir, key),
+    want: (w) => prices().want(w),
+    answer: () => prices().answer(),
     review: () => {
-      if (net === "testnet" && quote().quote) showView("review");
+      if (!feed && net === "testnet" && quote().quote) showView("review");
     },
   };
   const shell = createShell({ root: $("start"), market, storage });

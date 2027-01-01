@@ -33,11 +33,17 @@ export interface FindAnswer {
   fail: string | null;
   smallest?: number;
   bookLimited?: boolean;
+  /** What the exchange takes if the trade wins outright; already inside the quote. */
+  endFee?: number;
   profitAt: ((x: number) => number) | null;
 }
 
 /** What find mode needs from the live app. */
 export interface FindMarket {
+  /** Where prices can come from. Only the first can take orders, on its practice network. */
+  exchanges(): { id: string; name: string }[];
+  exchange(): { id: string; name: string };
+  setExchange(id: string): void;
   /** Coins with options on this exchange, and their price if it is known yet. */
   coins(): { id: string; price: number | null }[];
   /** Find mode was opened: start on real prices when that costs the user nothing. */
@@ -102,6 +108,8 @@ const inr = (v: number, d = 0) => (v < 0 ? "−₹" : "₹") + Math.abs(v).toLoc
 const lvl = (v: number) => v.toLocaleString("en-IN", { maximumFractionDigits: 2 });
 /** A limit the user chose: "$50", not "$50.00". */
 const whole = (v: number) => (Number.isInteger(v) ? "$" + v.toLocaleString("en-US") : usd2(v));
+/** The price of one option. Cheap coins need every decimal: "$0.0052", not "$0.01". */
+const unit = (v: string) => (Number(v) >= 1 || Number(v) === 0 ? usd2(Number(v)) : "$" + v);
 const near = (list: number[], v: number) => list.reduce((a, b) => (Math.abs(b - v) < Math.abs(a - v) ? b : a));
 const signed = (d: number) => (d > 0 ? "+" : "−") + Math.abs(d);
 
@@ -167,6 +175,10 @@ export function createShell(o: ShellOptions) {
 
   /** Tell the app what is being priced, as soon as a direction and date are known. */
   function push() {
+    if (M && mode === "find" && A.coin) {
+      const sold = M.coins();
+      if (sold.length && !sold.some((c) => c.id === A.coin)) A = { ...A, coin: undefined, far: undefined }; // not on this exchange
+    }
     if (M && mode === "find") M.want({ coin: coin() ?? "ETH", dir: dir() ?? "up", target: target(), expiryKey: expiry()?.key ?? null, risk: risk() ?? RISKS[0]! });
   }
 
@@ -200,7 +212,7 @@ export function createShell(o: ShellOptions) {
     const q = (title: string, help: string, opts: Opt[], num?: Question["num"]): Question => ({ k, title, help, opts, num });
     switch (k) {
       case "coin":
-        return q("Which coin?", "", M!.coins().map((c) => opt(c.id, c.id, c.price ? price(c.price) : "", c.id === A.coin)));
+        return q("Which coin?", M!.coins().length ? "" : M!.status().text, M!.coins().map((c) => opt(c.id, c.id, c.price ? price(c.price) : "", c.id === A.coin)));
       case "dir":
         return mode === "find"
           ? q(`Where will ${name} go?`, M!.spot() ? `It is ${price(M!.spot())} right now.` : "Getting the price…", [opt("Up", "up", "", A.dir === "up"), opt("Down", "down", "", A.dir === "down")])
@@ -263,10 +275,11 @@ export function createShell(o: ShellOptions) {
         { tone: "bad", where: `Ends ${other} ${price(q.legs.K1)}`, what: `You lose ${money(q.maxLoss)}` },
       ],
       lines: [
-        { l: "Buy", v: `${price(q.legs.K1)} ${T} at ${usd2(Number(q.longPrice))}` },
-        { l: "Sell", v: `${price(q.legs.K2)} ${T} at ${usd2(Number(q.shortPrice))}` },
+        { l: "Buy", v: `${price(q.legs.K1)} ${T} at ${unit(q.longPrice)}` },
+        { l: "Sell", v: `${price(q.legs.K2)} ${T} at ${unit(q.shortPrice)}` },
         { l: "Size", v: `${Number(q.amount)} ${name}` },
-        { l: "Derive’s fees, included", v: usd2(q.fees) },
+        { l: `${M!.exchange().name}’s fees, included`, v: usd2(q.fees) },
+        ...(a.endFee ? [{ l: "Fee at the end if you win, included", v: usd2(a.endFee) }] : []),
         { l: "If prices move first, it never costs more than", v: usd2(q.worstLoss) },
         { l: "Ends", v: e.long },
       ],
@@ -325,7 +338,7 @@ export function createShell(o: ShellOptions) {
   function place(): string {
     if (mode !== "find") return "";
     return M!.real()
-      ? `${btn("net", "practice", "Try it with practice money", "s-go s-place")}<p class="s-small">These are real market prices, for looking only. The button prices the same idea on Derive’s practice network.</p>`
+      ? `${M!.exchange().id === M!.exchanges()[0]!.id ? "" : `<p class="s-small">${h(M!.exchange().name)} may also hold extra money while a trade like this is open. You can’t order there from this app.</p>`}${btn("net", "practice", "Try it with practice money", "s-go s-place")}<p class="s-small">These are real market prices, for looking only. The button prices the same idea on Derive’s practice network.</p>`
       : `${btn("review", "", "Go to the practice order", "s-go s-place")}<p class="s-small">Practice prices and practice money. You approve the order with your wallet on the next screen.</p>`;
   }
   /** The two numbers the check assumes, so nothing is baked in that the user cannot see and change. */
@@ -343,7 +356,8 @@ export function createShell(o: ShellOptions) {
     if (mode !== "find") return "";
     const st = M!.status(), real = M!.real();
     return (
-      `<div class="s-live"><div class="s-seg" role="group" aria-label="Which prices">${btn("net", "real", "Real prices", "", ` aria-pressed="${real}"`)}${btn("net", "practice", "Practice", "", ` aria-pressed="${!real}"`)}</div>` +
+      `<div class="s-live"><div class="s-seg" role="group" aria-label="Which exchange">${M!.exchanges().map((x) => btn("exch", x.id, h(x.name), "", ` aria-pressed="${x.id === M!.exchange().id}"`)).join("")}</div>` +
+      `<div class="s-seg" role="group" aria-label="Which prices">${btn("net", "real", "Real prices", "", ` aria-pressed="${real}"`)}${btn("net", "practice", "Practice", "", ` aria-pressed="${!real}"`)}</div>` +
       `<span class="s-status${st.ok ? " is-ok" : ""}" id="findStatus">${h(st.text)}</span></div>`
     );
   }
@@ -554,6 +568,9 @@ export function createShell(o: ShellOptions) {
         break;
       case "net":
         M!.setReal(v === "real");
+        break;
+      case "exch":
+        M!.setExchange(v);
         break;
       case "review":
         push();

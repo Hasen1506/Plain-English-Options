@@ -1,6 +1,7 @@
 // The start screen: two modes in four looks. Find mode runs on the recorded Derive frames.
 import { expect, test, type Page } from "@playwright/test";
 import { answerFind, connectWallet, openApp } from "./helpers.ts";
+import feeds from "../fixtures/option-feeds.json" with { type: "json" };
 
 const shot = async (page: Page, name: string) => {
   if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/${name}.png`, fullPage: true });
@@ -57,11 +58,12 @@ test("every look finds the same trade @mobile", async ({ page }) => {
   // + moves the limit up, and the trade with it
   await page.getByLabel("More: I can lose up to").click();
   await expect(page.locator(".s-hl")).not.toHaveText(head!);
-  // other coins, Solana included, come from the same live list
+  // other coins come from the same live list; a coin with nothing on sale (SOL, in this recording) is not offered
   await look(page, "Sentence");
   await page.locator(".s-pill", { hasText: "ETH" }).click();
-  await opt(page, "SOL").click();
-  await expect(page.locator(".s-pill", { hasText: "SOL" })).toBeVisible();
+  await expect(opt(page, "SOL")).toHaveCount(0);
+  await opt(page, "BTC").click();
+  await expect(page.locator(".s-pill", { hasText: "BTC" })).toBeVisible();
 });
 
 test("a limit below the smallest trade says so and offers the smallest", async ({ page }) => {
@@ -125,4 +127,41 @@ test("public page: check a typed trade in all four looks, with no connection to 
   await expect(page.locator("#in-strike")).toHaveValue("58500");
   await expect(page.locator(".s-note").first()).toContainText("stop loss");
   expect(out).toEqual([]);
+});
+
+test("Deribit and Delta India show prices only, and practice goes back to Derive @mobile", async ({ page }) => {
+  const sent: string[] = [];
+  const names = new Map(feeds.deribit.tickers.map((t) => [(t as unknown as { instrument_name: string }).instrument_name, t]));
+  await page.routeWebSocket("wss://www.deribit.com/ws/api/v2", (ws) => {
+    ws.onMessage((raw) => {
+      const m = JSON.parse(String(raw)) as { id: number; method: string; params: { channels?: string[] } };
+      sent.push(m.method);
+      const result = m.method === "public/get_instruments" ? feeds.deribit.instruments : m.method === "public/get_index_price" ? { index_price: 1613 } : [];
+      ws.send(JSON.stringify({ id: m.id, result }));
+      if (m.method === "public/subscribe") for (const c of m.params.channels!) ws.send(JSON.stringify({ method: "subscription", params: { channel: c, data: names.get(c.split(".")[1]!) } }));
+    });
+  });
+  await page.route("https://api.india.delta.exchange/**", (r) => {
+    const u = new URL(r.request().url());
+    sent.push(`${r.request().method()} ${u.pathname}`);
+    const eth = u.searchParams.get("underlying_asset_symbols") === "ETH";
+    return r.fulfill({ json: { result: !eth ? [] : u.pathname === "/v2/products" ? feeds.delta.products : feeds.delta.tickers }, headers: { "access-control-allow-origin": "*" } });
+  });
+  await openApp(page);
+  await page.clock.setFixedTime(feeds.recordedAt); // the Derive recording is older; only its practice label is checked here
+  await page.locator("#start [data-v=find]").click();
+  await look(page, "Ladder");
+  for (const [id, name] of [["deribit", "Deribit"], ["delta", "Delta India"]] as const) {
+    await page.locator(`[data-do=exch][data-v=${id}]`).click();
+    await expect(page.locator("#findStatus")).toContainText(`${name} real prices`);
+    await page.locator(".s-rung[data-v^='aim:up']").first().click();
+    await expect(page.locator(".s-result h2")).toContainText("Pay $");
+    await expect(page.locator(".s-result")).toContainText(`${name}’s fees, included`);
+    await expect(page.locator("[data-do=review]")).toHaveCount(0);
+    await noSideways(page);
+  }
+  await page.locator(".s-place").click();
+  await expect(page.locator("[data-do=exch][data-v=derive]")).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator("[data-do=net][data-v=practice]")).toHaveAttribute("aria-pressed", "true");
+  expect(sent.filter((m) => /private|POST|order/i.test(m))).toEqual([]);
 });
