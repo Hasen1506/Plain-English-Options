@@ -3,7 +3,7 @@
 // mainnet/testnet markets, real signature recovery for the agent approval,
 // every agent-signed order, withdraw3 and the CCTP deposit authorization.
 import { expect, test, type Page } from "@playwright/test";
-import { connectWallet, openApp, VENUES } from "./helpers.ts";
+import { connectWallet, openApp, toMainnet, VENUES } from "./helpers.ts";
 
 const toHl = async (page: Page) => {
   await page.locator("[data-view=perps]").click();
@@ -31,9 +31,9 @@ test.describe("hyperliquid: markets, comparison, sizing", () => {
   test("venue picker + side-by-side comparison; Hyperliquid sizes in whole-number leverage with the $10 minimum @mobile", async ({ page }) => {
     await openApp(page);
     await page.locator("[data-view=perps]").click();
-    await expect(page.locator("#venuePick button")).toHaveCount(3); // Derive, Hyperliquid, Veranta
+    await expect(page.locator("#venuePick button")).toHaveCount(2); // Derive, Hyperliquid
     // the comparison lists ETH on every venue with price, funding and fees
-    await expect(page.locator("#venueCompare tbody tr")).toHaveCount(3, { timeout: 15_000 });
+    await expect(page.locator("#venueCompare tbody tr")).toHaveCount(2, { timeout: 15_000 });
     await expect(page.locator("#venueCompare tr[data-cmp='1']")).toContainText("Hyperliquid", { timeout: 15_000 });
     await expect(page.locator("#venueCompare tr[data-cmp='1']")).toContainText("0.045% / 0.015%", { timeout: 15_000 });
     await expect(page.locator("#venueCompare tr[data-cmp='1']")).toContainText("$10");
@@ -208,15 +208,13 @@ test.describe("hyperliquid: money in and out", () => {
 
   test("mainnet: REAL MONEY is required, the per-trade limit applies, deposits need the phrase too", async ({ page }) => {
     await openApp(page);
-    await page.locator("#builder [data-net=mainnet]").click();
-    await expect(page.locator("#liveTxt")).toContainText("Live · Derive mainnet", { timeout: 15_000 });
+    await toMainnet(page);
     await connectWallet(page); // the per-trade limit lives in Portfolio settings
     await page.locator("[data-view=portfolio]").click();
     await page.locator("#maxCostIn").fill("50");
     await page.locator("#maxCostSave").click();
     await page.locator("[data-view=perps]").click();
     await page.locator("#venuePick button", { hasText: "Hyperliquid" }).click();
-    await page.locator("#perps [data-net=mainnet]").click();
     await expect(page.locator("#perpLiveTxt")).toContainText("Live · Hyperliquid mainnet", { timeout: 15_000 });
     await expect(page.locator("#perpNetNote")).toBeVisible();
     await page.locator("#perpVenueConnect").click();

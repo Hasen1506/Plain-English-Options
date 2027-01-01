@@ -289,7 +289,7 @@ describe("the order builder (quotePerp)", () => {
   });
   it("no wallet: names the venue (never a literal ${venue} placeholder)", () => {
     const q = ok({ headroomMM: 50_000 });
-    for (const v of ["Derive", "Hyperliquid", "Veranta"]) {
+    for (const v of ["Derive", "Hyperliquid"]) {
       const w = maxLossWords(q, "ETH", null, v);
       expect(w).toContain(`Connect a wallet to see where ${v} would liquidate.`);
       expect(w).not.toContain("${");

@@ -1,6 +1,6 @@
 // The start screen: two modes in four looks. Find mode runs on the recorded Derive frames.
 import { expect, test, type Page } from "@playwright/test";
-import { connectWallet, openApp } from "./helpers.ts";
+import { answerFind, connectWallet, openApp } from "./helpers.ts";
 
 const shot = async (page: Page, name: string) => {
   if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/${name}.png`, fullPage: true });
@@ -9,16 +9,8 @@ const look = (page: Page, name: string) => page.locator(".s-looks button", { has
 const opt = (page: Page, text: string | RegExp) => page.locator("#start .s-opt", { hasText: text });
 const noSideways = (page: Page) => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth).then((ok) => expect(ok).toBe(true));
 
-async function answerFind(page: Page) {
-  await opt(page, "ETH").click();
-  await opt(page, "Up").click();
-  await opt(page, /Oct 30|Nov 27/).first().click();
-  await opt(page, "A fair bit").click();
-  await opt(page, "$250").click();
-}
-
 test("find a trade: real prices are look-only, practice goes through to a filled order @mobile", async ({ page }) => {
-  await openApp(page, "default", { start: true });
+  await openApp(page);
   await shot(page, "A-home");
   await page.locator("#start [data-v=find]").click();
   await expect(page.locator("#findStatus")).toContainText("real prices", { timeout: 15_000 });
@@ -44,7 +36,7 @@ test("find a trade: real prices are look-only, practice goes through to a filled
 });
 
 test("every look finds the same trade @mobile", async ({ page }) => {
-  await openApp(page, "default", { start: true });
+  await openApp(page);
   await page.locator("#start [data-v=find]").click();
   await look(page, "Questions");
   await expect(page.locator("#findStatus")).toContainText("real prices", { timeout: 15_000 });
@@ -73,7 +65,7 @@ test("every look finds the same trade @mobile", async ({ page }) => {
 });
 
 test("a limit below the smallest trade says so and offers the smallest", async ({ page }) => {
-  await openApp(page, "default", { start: true });
+  await openApp(page);
   await page.locator("#start [data-v=find]").click();
   await expect(page.locator("#findStatus")).toContainText("real prices", { timeout: 15_000 });
   await look(page, "Receipt");
@@ -86,13 +78,13 @@ test("a limit below the smallest trade says so and offers the smallest", async (
   await expect(page.locator(".s-result h2")).toContainText("Pay $");
 });
 
-test("leaving real prices for an older screen goes back to the practice network", async ({ page }) => {
-  await openApp(page, "default", { start: true });
+test("leaving real prices for another screen goes back to the practice network", async ({ page }) => {
+  await openApp(page);
   await page.locator("#start [data-v=find]").click();
   await expect(page.locator("#findStatus")).toContainText("real prices", { timeout: 15_000 });
   await page.locator(".x-ic[data-view=portfolio]").click();
   await expect(page.locator("#portfolio")).toBeVisible();
-  await expect(page.locator("#builder [data-net=testnet]")).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator("#perps [data-net=testnet]")).toHaveAttribute("aria-pressed", "true");
 });
 
 test("public page: check a typed trade in all four looks, with no connection to anything @mobile", async ({ page }) => {

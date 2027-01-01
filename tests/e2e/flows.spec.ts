@@ -1,97 +1,35 @@
 import { expect, test } from "@playwright/test";
-import { connectWallet, openApp, toReview } from "./helpers.ts";
+import { answerFind, connectWallet, openApp, toMainnet, toReview } from "./helpers.ts";
 
-test.describe("building a position", () => {
-  test("live quote, asset, direction, target, date, amount, review @mobile", async ({ page }) => {
+test.describe("reviewing a position", () => {
+  test("the review shows the contracts, the maximum loss and every outcome; Edit goes back to the same trade @mobile", async ({ page }) => {
     await openApp(page);
-    await expect(page.locator("#pAsset")).toHaveText("ETH");
-    await expect(page.locator("#spotTag")).toContainText("ETH $2,5");
-    await expect(page.locator("#qCost")).toContainText("It costs $");
-    await expect(page.locator("#qChance")).toContainText("chance it happens");
-
-    // asset list shows the real 24h change from the perp ticker
-    await page.locator("[data-pop=asset]").click();
-    await expect(page.locator("#pop")).toContainText("-1.6%"); // ETH-PERP 24h change from the recorded perp tickers (tests/fixtures/perps-testnet.json)
-    await page.locator("#pop button", { hasText: "BTC" }).click();
-    await expect(page.locator("#pAsset")).toHaveText("BTC");
-    await expect(page.locator("#spotTag")).toContainText("BTC $");
-    await expect(page.locator("#qCost")).toContainText("It costs $");
-
-    // back to ETH, flip direction
-    await page.locator("[data-pop=asset]").click();
-    await page.locator("#pop button", { hasText: "ETH" }).click();
-    await page.locator("#pDir").click();
-    await expect(page.locator("#pDirT")).toHaveText("drops to");
-    await expect(page.locator("#kind")).toHaveText("Put spread");
-    await expect(page.locator("#pPct")).toHaveText("↓15%");
-    await page.locator("#pDir").click();
-
-    // type an exact target
-    await page.locator("[data-pop=tgt]").click();
-    await page.locator("#popIn").fill("2900");
-    await page.locator("#popIn").press("Enter");
-    await expect(page.locator("#pTgt")).toHaveText("$2,900");
-    await expect(page.locator("#tgtCap")).toContainText("chance");
-    await page.keyboard.press("Escape");
-
-    // a target below spot for "hits" explains itself
-    await page.locator("[data-pop=tgt]").click();
-    await page.locator("#popIn").fill("2000");
-    await page.locator("#popIn").press("Enter");
-    await page.keyboard.press("Escape");
-    await expect(page.locator("#hint")).toContainText("Pick a target above");
-    await expect(page.locator("#buy")).toBeDisabled();
-    await page.locator("[data-pop=tgt]").click();
-    await page.locator("#popIn").fill("2900");
-    await page.locator("#popIn").press("Enter");
-    await page.keyboard.press("Escape");
-
-    // pick another date
-    await page.locator("[data-pop=date]").click();
-    const items = page.locator("#pop li button");
-    await expect(items.first()).toBeVisible();
-    await page.locator("#pop button", { hasText: "Oct 30" }).click();
-    await expect(page.locator("#pDate")).toHaveText("Oct 30");
-    await expect(page.locator("#qCost")).toContainText("It costs $");
-
-    // amount
-    await page.locator("[data-pop=amt]").click();
-    await page.locator("#popIn").fill("500");
-    await page.locator("#popIn").press("Enter");
-    await page.keyboard.press("Escape");
-    await expect(page.locator("#pAmt")).toHaveText("$500");
-
     await toReview(page);
-    await expect(page.locator("#review")).toContainText("ETH-20261030-");
+    await expect(page.locator("#review")).toContainText(/ETH-2026(1030|1127)-/);
     await expect(page.locator("#review")).toContainText("Maximum loss");
     await expect(page.locator("#chart rect")).toHaveCount(14);
     await page.locator("#chart rect").nth(13).click();
     await expect(page.locator("#tip")).toContainText("+$");
     await expect(page.locator("#confirm")).toHaveText("Connect wallet to trade");
     await page.locator("#edit").click();
-    await expect(page.locator("#builder")).toBeVisible();
+    await expect(page.locator("#start [data-do=review]")).toBeVisible();
   });
 
-  test("switching network clears data and mainnet demands a typed confirmation", async ({ page }) => {
+  test("with a wallet on real money, the start screen shows prices but never an order; switching network signs out", async ({ page }) => {
     await openApp(page);
-    await page.locator("#builder [data-net=mainnet]").click();
-    await expect(page.locator("#builder [data-net=mainnet]")).toHaveAttribute("aria-pressed", "true");
-    await expect(page.locator("#netNote")).toBeVisible();
-    await expect(page.locator("#liveTxt")).toContainText("Live · Derive mainnet", { timeout: 15_000 });
+    await toMainnet(page);
+    await expect(page.locator("#perpNetNote")).toBeVisible();
     await connectWallet(page);
     await expect(page.locator("#balNet")).toContainText("Mainnet · #87139");
-    await toReview(page);
-    await expect(page.locator(".x-real")).toContainText("Real money");
-    await page.locator("#agree").check();
-    await expect(page.locator("#confirm")).toHaveText("Type REAL MONEY to confirm");
-    await expect(page.locator("#confirm")).toBeDisabled();
-    await page.locator("#realIn").fill("real money");
-    await expect(page.locator("#confirm")).toBeEnabled();
-    await expect(page.locator("#confirm")).toContainText("Pay real money");
-    // never press it: tests do not trade mainnet
-    await page.locator("#edit").click();
-    await page.locator("#builder [data-net=testnet]").click();
-    await expect(page.locator("#builder")).toBeVisible();
+    await expect(page.locator("#balNet .x-chip-real")).toHaveText("REAL MONEY");
+    await page.locator(".x-ic[data-view=start]").click();
+    await page.locator("#start [data-v=find]").click();
+    await answerFind(page);
+    await expect(page.locator(".s-result h2")).toContainText("Pay $");
+    await expect(page.locator("#findStatus")).toContainText("real prices");
+    await expect(page.locator("[data-do=review]")).toHaveCount(0);
+    await page.locator(".s-place").click();
+    await expect(page.locator("#findStatus")).toContainText("practice prices", { timeout: 15_000 });
     await expect(page.locator("#bal")).toHaveText("Reconnect wallet");
   });
 });
@@ -102,11 +40,7 @@ test.describe("trading against the mock exchange", () => {
     await connectWallet(page);
     await expect(page.locator("#bal")).toHaveText("$2,000.00");
     await expect(page.locator("#balNet")).toHaveText("Testnet · #87139 · RU1");
-    await page.locator("[data-pop=amt]").click();
-    await page.locator("#popIn").fill("100");
-    await page.locator("#popIn").press("Enter");
-    await page.keyboard.press("Escape");
-    await toReview(page);
+    await toReview(page, "$100");
     await expect(page.locator("#subPick")).toHaveValue("87139");
     await expect(page.locator("#review")).toContainText("Passes margin");
     await expect(page.locator("#confirm")).toHaveText("Tick the box to continue");
@@ -142,11 +76,7 @@ test.describe("trading against the mock exchange", () => {
   test("leg 2 failure unwinds leg 1 straight away", async ({ page }) => {
     await openApp(page, "leg2fail");
     await connectWallet(page);
-    await page.locator("[data-pop=amt]").click();
-    await page.locator("#popIn").fill("100");
-    await page.locator("#popIn").press("Enter");
-    await page.keyboard.press("Escape");
-    await toReview(page);
+    await toReview(page, "$100");
     await page.locator("#agree").check();
     await page.locator("#confirm").click();
     await expect(page.locator("#done h2")).toHaveText("Order unwound", { timeout: 15_000 });

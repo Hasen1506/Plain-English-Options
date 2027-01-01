@@ -25,7 +25,7 @@ export interface Want {
   dir: Direction;
   target: number | null;
   expiryKey: string | null;
-  risk: number | null;
+  risk: number;
 }
 
 export interface FindAnswer {
@@ -60,7 +60,6 @@ export interface ShellOptions {
   root: HTMLElement;
   market: FindMarket | null;
   storage: Storage | null;
-  openOld?: () => void;
 }
 
 type Mode = "" | "find" | "check";
@@ -361,8 +360,7 @@ export function createShell(o: ShellOptions) {
     return (
       `<h1 class="s-h1">${h(t.h)}</h1>${t.p ? `<p>${h(t.p)}</p>` : ""}` +
       (look === "ladder" ? `<div class="s-art" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i></div>` : "") +
-      `<div class="s-modes">${btn("mode", "find", `<b>${h(t.find[0])}</b><span>${h(t.find[1])}</span>`, "s-mode is-find")}${btn("mode", "check", `<b>${h(t.check[0])}</b><span>${h(t.check[1])}</span>`, "s-mode is-check")}</div>` +
-      (o.openOld ? btn("old", "", "Open the older sentence screen", "s-link") : "")
+      `<div class="s-modes">${btn("mode", "find", `<b>${h(t.find[0])}</b><span>${h(t.find[1])}</span>`, "s-mode is-find")}${btn("mode", "check", `<b>${h(t.check[0])}</b><span>${h(t.check[1])}</span>`, "s-mode is-check")}</div>`
     );
   }
   const backHome = () => (M ? btn("mode", "", "Back to start", "s-link") : "");
@@ -560,8 +558,6 @@ export function createShell(o: ShellOptions) {
       case "review":
         push();
         return M!.review();
-      case "old":
-        return o.openOld!();
     }
     push();
     render();

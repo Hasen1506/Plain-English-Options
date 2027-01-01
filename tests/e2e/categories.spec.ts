@@ -1,6 +1,6 @@
 // Trading categories in the Perps market popover, against the mock exchange with recorded
 // frames: Derive (crypto + its XAUT gold perp), Hyperliquid (own crypto perps + the xyz
-// builder dex: commodities, stocks, indices, FX) and Veranta (feed asset types).
+// builder dex: commodities, stocks, indices, FX).
 import { expect, test, type Page } from "@playwright/test";
 import { openApp, VENUES } from "./helpers.ts";
 
@@ -107,18 +107,5 @@ test.describe("perps: trading categories", () => {
     expect(st.log.find((l) => l.type === "agentSendAsset" && l.detail)?.detail).toMatch(/^main→xyz \d+\.\d\d$/);
     expect(Object.values(st.lev)[0]!["xyz:TSLA"]!.type).toBe("isolated");
     await expect(page.locator("#venueAcct")).toContainText("TSLA");
-  });
-
-  test("Veranta: categories from the price feeds (crypto, commodities, FX in the recorded pairs) @mobile", async ({ page }) => {
-    await openApp(page);
-    await toPerps(page);
-    await toVenue(page, "Veranta");
-    await openList(page);
-    expect(await cats(page)).toEqual(["crypto", "commodities", "fx"]);
-    await page.locator('#perpPop [data-cat="commodities"]').click();
-    expect((await rows(page)).map((r) => r.split(" ")[0])).toEqual(["XAU"]);
-    await page.locator('#perpPop [data-cat="fx"]').click();
-    expect((await rows(page)).map((r) => r.split(" ")[0])).toEqual(["EUR"]); // USD/JPY is quoted in yen: left out
-    await expect(page.locator("#ppBuilderNote")).toHaveCount(0);
   });
 });

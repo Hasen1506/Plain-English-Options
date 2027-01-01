@@ -4,7 +4,7 @@ import { MIN_EXPIRY_MS } from "../config.ts";
 import type { Instrument, Ticker } from "./ticker.ts";
 import type { BuilderState, QuoteResult } from "./state.ts";
 import { interpolateIv, probabilityAt, yearsUntil, type Direction, type SmilePoint } from "./pricing.ts";
-import { quoteForRisk, quoteSpread, selectSpread, tradable } from "./spread.ts";
+import { quoteForRisk, selectSpread, tradable } from "./spread.ts";
 import { expiryLabel, type ExpiryLabel } from "./format.ts";
 
 /** Expiries with at least one active, not-yet-deactivated option, far enough out. */
@@ -66,14 +66,9 @@ export function liveQuote(
   const probability = probabilityFor(s, instruments, tickers, s.expiryKey, expiryMs, now);
   const sel = selectSpread(instruments, tickers, spot, s.target, s.dir, s.expiryKey, now);
   if (!sel.ok) return { quote: null, fail: sel.reason, probability, spot };
-  if (s.risk != null) {
-    const r = quoteForRisk(sel.legs, s.risk);
-    if (!r.ok) return { quote: null, fail: r.reason, probability, spot, smallest: r.smallest };
-    return { quote: r.quote, fail: null, probability, spot, bookLimited: r.bookLimited };
-  }
-  const q = quoteSpread(sel.legs, s.amount);
-  if (!q.ok) return { quote: null, fail: q.reason, probability, spot };
-  return { quote: q.quote, fail: null, probability, spot };
+  const r = quoteForRisk(sel.legs, s.risk);
+  if (!r.ok) return { quote: null, fail: r.reason, probability, spot, smallest: r.smallest };
+  return { quote: r.quote, fail: null, probability, spot, bookLimited: r.bookLimited };
 }
 
 /** Listed strikes past the current price, nearest first: the prices a spread can be aimed at. */

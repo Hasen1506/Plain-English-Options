@@ -146,6 +146,3 @@ body > main > .s { padding: 20px 20px 48px; }
 .s[data-look="bill"] .s-go { border-radius: 10px; }
 [data-look="bill"] .s-seg { border-radius: 8px; border: 2px solid #1a1a1a; } [data-look="bill"] .s-seg button { border-radius: 5px; }
 
-/* inside the app */
-.x-home { border: 0; background: #1d1d1f; color: #fff; border-radius: 999px; min-height: 44px; padding: 0 16px; margin-right: 8px; font: 600 15px/1 var(--sans); cursor: pointer; }
-.x-home[hidden] { display: none; }

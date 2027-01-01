@@ -1,12 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { connectWallet, openApp, toReview } from "./helpers.ts";
-
-const setAmount = async (page: import("@playwright/test").Page, v: string) => {
-  await page.locator("[data-pop=amt]").click();
-  await page.locator("#popIn").fill(v);
-  await page.locator("#popIn").press("Enter");
-  await page.keyboard.press("Escape");
-};
+import { connectWallet, openApp, toMainnet, toReview } from "./helpers.ts";
 
 test.describe("one-tap trading (session key)", () => {
   test("one wallet signature enables it; the spread then needs no wallet prompt; disconnect revokes it", async ({ page }) => {
@@ -15,8 +8,7 @@ test.describe("one-tap trading (session key)", () => {
     await expect(page.locator("#balNet")).toContainText("one-tap");
     const signed = app.wallet!.typedData.length;
     expect(signed).toBe(1); // only the set_session_key action
-    await setAmount(page, "100");
-    await toReview(page);
+    await toReview(page, "$100");
     await expect(page.locator("#signedBy")).toHaveText("One-tap key (no wallet prompt)");
     await page.locator("#agree").check();
     await page.locator("#confirm").click();
@@ -42,8 +34,7 @@ test.describe("one-tap trading (session key)", () => {
   test("without one-tap every order is a wallet prompt (3 signatures)", async ({ page }) => {
     const app = await openApp(page);
     await connectWallet(page);
-    await setAmount(page, "100");
-    await toReview(page);
+    await toReview(page, "$100");
     await expect(page.locator("#signedBy")).toHaveText("Your wallet (3 prompts)");
     await page.locator("#agree").check();
     await page.locator("#confirm").click();
@@ -108,13 +99,12 @@ test.describe("onboarding, deposit and withdraw", () => {
 
   test("mainnet deposits show the network fee and need REAL MONEY typed", async ({ page }) => {
     await openApp(page);
-    await page.locator("#builder [data-net=mainnet]").click();
-    await expect(page.locator("#liveTxt")).toContainText("Live · Derive mainnet", { timeout: 15_000 });
+    await toMainnet(page);
     await expect(page.locator("#balNet .x-chip-real")).toHaveText("REAL MONEY");
     await connectWallet(page);
     await page.locator("#balBtn").click();
     await page.locator("#depBtn").click();
-    await expect(page.locator(".x-real")).toContainText("Real money");
+    await expect(page.locator("#sheet .x-real")).toContainText("Real money");
     await page.locator("#depAmt").fill("25");
     await page.locator("#depGo").click();
     await expect(page.locator("#depGas")).toContainText("ETH");
@@ -153,8 +143,7 @@ test.describe("dry run, kill switch, history, limits", () => {
   test("History shows trades, orders and the realised P&L of a closed spread", async ({ page }) => {
     await openApp(page);
     await connectWallet(page, { oneTap: "enable" });
-    await setAmount(page, "100");
-    await toReview(page);
+    await toReview(page, "$100");
     await page.locator("#agree").check();
     await page.locator("#confirm").click();
     await expect(page.locator("#done h2")).toHaveText("Position opened", { timeout: 15_000 });
@@ -167,29 +156,6 @@ test.describe("dry run, kill switch, history, limits", () => {
     await expect(page.locator("#orderHistory tbody tr")).toHaveCount(4);
     await expect(page.locator("#pnlTotal")).toContainText("Realised on closed spreads: −$");
   });
-
-  test("the mainnet per-trade limit is off by default, and when set it blocks a bigger trade", async ({ page }) => {
-    await openApp(page);
-    await page.locator("#builder [data-net=mainnet]").click();
-    await expect(page.locator("#liveTxt")).toContainText("Live · Derive mainnet", { timeout: 15_000 });
-    await connectWallet(page);
-    await toReview(page);
-    await page.locator("#agree").check();
-    await page.locator("#realIn").fill("REAL MONEY");
-    await expect(page.locator("#confirm")).toContainText("Pay real money"); // no default cap
-    await page.locator("#edit").click();
-    await page.locator("[data-view=portfolio]").click();
-    await page.locator("#maxCostIn").fill("1");
-    await page.locator("#maxCostSave").click();
-    await expect(page.locator("#portStep")).toContainText("limited to $1.00 each");
-    await page.locator("[data-view=build]").click();
-    await toReview(page);
-    await page.locator("#agree").check();
-    await page.locator("#realIn").fill("REAL MONEY");
-    await expect(page.locator("#confirm")).toHaveText("Above your $1.00 limit per trade");
-    await expect(page.locator("#confirm")).toBeDisabled();
-    // never pressed: tests do not trade mainnet
-  });
 });
 
 test.describe("MetaMask mobile in-app browser behaviour @mobile", () => {
@@ -197,8 +163,7 @@ test.describe("MetaMask mobile in-app browser behaviour @mobile", () => {
     const app = await openApp(page, "default", { flavour: "metamask-mobile" });
     await connectWallet(page, { oneTap: "enable" });
     expect(app.wallet!.calls).toContain("wallet_addEthereumChain");
-    await setAmount(page, "100");
-    await toReview(page);
+    await toReview(page, "$100");
     await page.locator("#agree").check();
     await page.locator("#confirm").click();
     await expect(page.locator("#done h2")).toHaveText("Position opened", { timeout: 15_000 });

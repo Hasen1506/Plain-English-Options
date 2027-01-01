@@ -88,16 +88,11 @@ export function createPerps(d: PerpDeps) {
       existing: isolated ? 0 : (s?.positions.find((p) => p.instrument === P.name)?.amount ?? 0),
       leverageCap: d.settings().leverageCap,
     });
-    if (r.ok && v.openFee) {
-      // the venue prices its own open fee (Veranta: by open-interest skew)
-      const fee = v.openFee(r.quote);
-      r.quote = { ...r.quote, estFee: fee, worstFee: Math.max(fee, r.quote.worstFee) };
-    }
     if (r.ok && isolated && s) {
       // isolated: only this position's margin (notional ÷ leverage) backs it
       const q = r.quote;
       const signed = q.side === "buy" ? q.n : -q.n;
-      const liq = v.liquidationPrice ? v.liquidationPrice(q) : liquidationPrice({ size: signed, price: q.entry, headroom: q.putIn - mmRequirement(q.inst, q.n, q.entry) - q.estFee, mmReq: q.inst.mmReq });
+      const liq = liquidationPrice({ size: signed, price: q.entry, headroom: q.putIn - mmRequirement(q.inst, q.n, q.entry) - q.estFee, mmReq: q.inst.mmReq });
       return { q: { ...q, liqPrice: liq, liqMove: moveTo(q.entry, liq) }, fail: null };
     }
     if (r.ok) return { q: r.quote, fail: null };
@@ -228,7 +223,6 @@ export function createPerps(d: PerpDeps) {
       ticker: tk[P.name] ?? null,
       asset: inst()?.currency ?? P.name,
       venueName: v.name,
-      connectLabel: v.connectLabel?.(),
       netName: v.networkName(),
       mainnet: v.isMainnet(),
       connected: v.connected(),
@@ -385,10 +379,6 @@ export function createPerps(d: PerpDeps) {
   function closePop() {
     sparkObs?.disconnect();
     sparkObs = null;
-    if (P.open === "market" && primeSeen.size) {
-      primeSeen = new Set();
-      venue().prime?.([]); // stop pricing the list's extra rows once it is closed
-    }
     popOut(pop);
     pop.hidden = true;
     pop.classList.remove("is-in");
@@ -472,20 +462,6 @@ export function createPerps(d: PerpDeps) {
   let sparkQueue: string[] = [];
   let sparkBusy = 0;
   let sparkObs: IntersectionObserver | null = null;
-  // venues that price pair by pair (Veranta): price the rows that scroll into view
-  let primeSeen = new Set<string>();
-  let primeTimer: ReturnType<typeof setTimeout> | null = null;
-  function wantPrice(name: string) {
-    const v = venue();
-    if (!v.prime || tk[name] || primeSeen.has(name)) return;
-    primeSeen.add(name);
-    if (primeTimer) clearTimeout(primeTimer);
-    primeTimer = setTimeout(() => {
-      primeTimer = null;
-      v.prime!([...primeSeen]);
-      loadTickers(true);
-    }, 250);
-  }
   const viewMarkets = () => (P.cat ? insts.filter((i) => categoryOf(i) === P.cat) : insts);
   /** 24h change: the venue's figure, else the change across the sparkline's hourly closes. */
   function change24(name: string): number | null {
@@ -534,9 +510,6 @@ export function createPerps(d: PerpDeps) {
     const ul = pop.querySelector<HTMLElement>(".x-list");
     const selEl = pop.querySelector<HTMLElement>(".is-sel");
     if (selEl && ul && ul.scrollHeight > ul.clientHeight) ul.scrollTop = Math.max(0, selEl.offsetTop - ul.clientHeight / 2);
-    // venues that price pair by pair (Veranta): the first rows now, later ones as they scroll into view
-    primeSeen = new Set();
-    list.slice(0, 24).forEach((i) => wantPrice(i.name));
     // the pills scroll sideways when they do not fit: keep the chosen one in view, fade the cut edge
     const seg = pop.querySelector<HTMLElement>(".x-seg--cats");
     if (seg) {
@@ -556,10 +529,8 @@ export function createPerps(d: PerpDeps) {
     sparkObs?.disconnect();
     sparkQueue = [];
     const v = venue();
-    if (!v.sparkline && !v.prime) return;
+    if (!v.sparkline) return;
     const want = (name: string) => {
-      wantPrice(name);
-      if (!v.sparkline) return;
       const c = sparks.get(sparkKey(name));
       if (c && d.now() - c.at < 600_000) return;
       if (!sparkQueue.includes(name)) sparkQueue.push(name);
@@ -671,7 +642,7 @@ export function createPerps(d: PerpDeps) {
     }
   }
 
-  // ---------- venues with their own wallet (Hyperliquid, Veranta): connect, account card ----------
+  // ---------- venues with their own wallet (Hyperliquid): connect, account card ----------
   type VOrders = Awaited<ReturnType<NonNullable<PerpVenue["openOrders"]>>>;
   let acctData: { venueId: string; triggers: VenueTrigger[]; orders: VOrders; history: { rows: ReturnType<typeof perpHistoryRows>["rows"]; total: number } | null; historyError: string | null; at: number } | null = null;
   let acctBusy = false;
@@ -745,7 +716,7 @@ export function createPerps(d: PerpDeps) {
       historyError: mine?.historyError ?? null,
       canDeposit: v.caps.deposit,
       canWithdraw: v.caps.withdraw,
-      oneTapWords: v.id === "hyperliquid" ? "can trade, cannot withdraw · expires in 24 h or on Disconnect" : v.id === "veranta" ? "can trade, cannot withdraw or approve · 30 days, revoked on Disconnect" : "can trade, cannot withdraw or approve · revoked on Disconnect",
+      oneTapWords: "can trade, cannot withdraw · expires in 24 h or on Disconnect",
     });
     const st = (t: string) => {
       acctMsg = t;
@@ -931,7 +902,7 @@ export function createPerps(d: PerpDeps) {
   }
 
   function renderVenues() {
-    // a network switch can make the venue on screen unavailable (Veranta mainnet: coming soon)
+    // a network switch can make the venue on screen unavailable (a venue can be test-only)
     if (venue().status?.usable === false && venueIdx !== 0) {
       venueIdx = -1;
       pickVenue(0);

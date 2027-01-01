@@ -1,5 +1,5 @@
-// Visual regression helper (not part of CI): screenshots the options build screen,
-// its popovers, the review screen and the perps screen against the mock exchange with
+// Visual regression helper (not part of CI): screenshots the start screen,
+// the review screen and the perps screen against the mock exchange with
 // the clock pinned, so a before/after pair must be pixel-identical.
 //   VD_OUT=/abs/dir npx playwright test -c playwright.visual.config.ts
 import { test } from "@playwright/test";
@@ -15,18 +15,8 @@ test("screens", async ({ page }) => {
   await openApp(page);
   await page.waitForTimeout(1500);
   await still(page);
-  await page.screenshot({ path: OUT + "build.png" });
-  await page.screenshot({ path: OUT + "build-full.png", fullPage: true });
-  for (const pop of ["asset", "date", "amt"]) {
-    const b = page.locator(`.x-sent .x-pill[data-pop="${pop}"]`).first();
-    if (!(await b.count())) continue;
-    await b.click();
-    await page.waitForTimeout(700);
-    await page.screenshot({ path: OUT + `pop-${pop}.png` });
-    await page.keyboard.press("Escape");
-    await page.mouse.click(5, 5);
-    await page.waitForTimeout(300);
-  }
+  await page.screenshot({ path: OUT + "start.png" });
+  await page.screenshot({ path: OUT + "start-full.png", fullPage: true });
   await toReview(page);
   await page.waitForTimeout(800);
   await page.screenshot({ path: OUT + "review.png" });

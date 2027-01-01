@@ -13,7 +13,7 @@ Tick each box. If something does not match, screenshot it and note the step.
 - [ ] For testnet: a little Sepolia ETH in that account (any faucet) and test USDC (testnet.app.derive.xyz → Deposit → Mint).
 
 ## 1. Wallet connection (testnet)
-- [ ] The page loads, the chip says **Live · Derive testnet**.
+- [ ] The page opens on the start screen. **Find me a trade** shows "Derive real prices" within a few seconds.
 - [ ] Tap **Connect wallet** → MetaMask asks to connect → approve.
 - [ ] The sign-in sheet shows your address. Tap **Sign in** → MetaMask shows a *Signature request* whose message is a 13-digit number (a timestamp). Sign.
 - [ ] If MetaMask did not know Sepolia, it asked to **add** then **switch** to Sepolia. Approve both. (The app handles MetaMask's "Unrecognized chain ID" answer.)
@@ -27,7 +27,7 @@ Tick each box. If something does not match, screenshot it and note the step.
 
 ## 3. One-tap trading (testnet)
 - [ ] After sign-in the app offers **Enable one-tap trading?** → tap it → MetaMask shows one *typed-data* request (primary type `Action`, chainId 11155111). Sign.
-- [ ] The pill shows **· one-tap**. Build a small ETH spread (e.g. make $10) → Review → *Signed by: One-tap key (no wallet prompt)*.
+- [ ] The pill shows **· one-tap**. **Find me a trade** → ETH, up, a date, a price, $50 → go to the practice network → Review → *Signed by: One-tap key (no wallet prompt)*.
 - [ ] Tick the box → Confirm → **Position opened** with **no** MetaMask prompt.
 - [ ] Portfolio → **Close spread** → filled, again no prompt.
 - [ ] History → the closed spread appears with a realised P/L after fees.
@@ -37,7 +37,7 @@ Tick each box. If something does not match, screenshot it and note the step.
 ## 4. Safety controls (testnet)
 - [ ] Review → **Check order (no trade)** → "Derive verified both signatures on testnet. No order was sent." Portfolio shows no new position.
 - [ ] Portfolio → **Cancel all orders** works with and without open orders.
-- [ ] Portfolio → Safety → set a limit of 1 → switch to Mainnet → Review shows *Above your $1.00 limit per trade*. Clear the field and **Save limit** → the limit is off again (it is off by default).
+- [ ] Portfolio → Safety → set a limit of 1 → Perps → Mainnet → Confirm shows *Above your $1.00 limit per trade*. Clear the field and **Save limit** → the limit is off again (it is off by default).
 - [ ] Pill → **Withdraw** 5 → MetaMask typed-data prompt → "Withdrawal accepted · operation …".
 
 ## 4b. Perps (testnet)
@@ -64,20 +64,8 @@ wallet that has deposited at least 5 USDC on Hyperliquid mainnet (or used it bef
 - [ ] Check order (no trade) → "Hyperliquid recovered our signature exactly … nothing was traded.". History shows the fills.
 - [ ] Disconnect → the agent is revoked. Withdraw 5 → one `HyperliquidTransaction:Withdraw` signature; $1 fee.
 
-## 4d. Veranta on Base (testnet practice account)
-No wallet is involved: Veranta's testnet is a copy of Base with the same chain id, so the app
-never asks your wallet to sign there. Everything below happens in a practice account the app
-creates in the tab (gone when you reload).
-- [ ] Perps → venue picker shows **Veranta (testnet practice account)**; the banner says your wallet is never asked to sign and states what has and has not been tested. The comparison table lists ETH on Veranta ($100 minimum position, 0.045% / 0.01%).
-- [ ] Pick Veranta → chip **Live · Veranta testnet**. The default order is at least $100 × leverage; "$5 at 1×" is sized up to the $100 minimum with "Smallest order is …".
-- [ ] **Start a Veranta testnet practice account** → progress messages (faucet, 30-day one-tap key), then the card shows about $1,000 test USDC, the practice address and the one-tap key ("30 days, revoked on Disconnect"). MetaMask never opens.
-- [ ] ETH goes UP, $50 at 5× with TP and SL → "Approving exactly … USDC for this trade (never unlimited)", then **Filled** with "2 TP/SL set on the position"; the card shows the position, liquidation price and the two triggers.
-- [ ] Close ½ → Flip → Close → "No perp positions.". Short $25 → Close. Limit 15% below → resting in Open orders → Cancel removes it.
-- [ ] History shows ETH-PERP fills and P&L. **Disconnect** → back to "Start a Veranta testnet practice account".
-- [ ] Switch to **Mainnet** → Veranta is greyed out as **coming soon** and the tab falls back to Derive.
-
 ## 5. Mainnet without money (free)
-- [ ] Tap **Mainnet**. The banner says orders use real money; the pill has a red **REAL MONEY** chip and a red outline.
+- [ ] **Perps** → tap **Mainnet**. The banner says orders use real money; the pill has a red **REAL MONEY** chip and a red outline.
 - [ ] Signing in with an unfunded wallet opens **Open your Derive mainnet account** (risk universe 1, PRIME, minimum $5). Close it without depositing.
 - [ ] MetaMask switches to **Ethereum Mainnet** (chainId 1) when you sign. It never asks for Sepolia while on Mainnet.
 
@@ -92,15 +80,12 @@ creates in the tab (gone when you reload).
 - [ ] Mainnet deposit (Arbitrum One USDC `0xaf88…5831`, CctpExtension `0xA95d…4fcE`): the button stays disabled until you type **REAL MONEY**; minimum 5 USDC; Circle's fee ~0.20 USDC; a brand-new Hyperliquid account also pays Hyperliquid's one-time 1 USDC activation fee on its first outbound action.
 - [ ] Check order (no trade) on mainnet first. Confirm needs **REAL MONEY**; the per-trade limit and leverage cap apply.
 
-## 6c. Veranta mainnet — not available
-- [ ] Veranta mainnet is "coming soon" in the app: it cannot be picked and nothing can be signed or sent there. Nothing to check until it is built.
-
 ## 7. Mainnet first trade (real money, after funding)
-- [ ] Review → **Check order (no trade)** first → "Derive verified both signatures on mainnet. No order was sent." Same in Perps for ETH-PERP.
+- [ ] Real-money trades are perps only; the app opens options spreads on the practice network only. Perps → **Check order (no trade)** first → "Derive verified the ETH-PERP order signature on mainnet. No order was sent."
 - [ ] Perps on mainnet: Confirm stays disabled until you type **REAL MONEY**; the per-trade limit (if set) caps the money put in; the leverage cap applies.
 - [ ] Optionally set a per-trade limit in Portfolio → Safety.
 - [ ] Smallest size you are comfortable with → tick → type **REAL MONEY** → *Pay real money: $…*. Check the amount, then confirm.
-- [ ] Result screen shows both legs filled with order ids. Portfolio shows the spread. **Cancel all orders** is available as a kill switch.
+- [ ] The result shows the fill with its order id. Portfolio shows the position. **Cancel all orders** is available as a kill switch.
 
 ## Desktop alternative for section 7's dry run
 `DERIVE_SESSION_KEY=… DERIVE_WALLET=… DERIVE_SUBACCOUNT_ID=… npm run check:mainnet` signs a spread plus the smallest ETH-PERP market and post-only orders and sends them only to `private/order_debug` (and simulates the perp with read-only `private/get_margin`; `CHECK_PERPS=0` skips perps). The script cannot send `private/order` (enforced by `ReadOnlyRpc` and unit tests).
