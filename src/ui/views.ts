@@ -125,7 +125,7 @@ export function reviewHtml(m: ReviewModel): string {
     `<div><dt>You get your money back at</dt><dd>${h(price(q.breakeven))}</dd></div>` +
     `<div><dt>If prices move while you confirm</dt><dd>Never more than ${h(usd2(q.worstLoss))} (${slip}% worse), or nothing is bought</dd></div>` +
     (m.connected ? `<div><dt>Approved by</dt><dd id="signedBy">${m.oneTap ? "One-tap key (your wallet won’t ask)" : "Your wallet (it asks 3 times)"}</dd></div>` : "") +
-    (m.preTrade?.valid ? `<div><dt>Derive’s check</dt><dd class="x-ok">Passed${m.preTrade.estFee !== null ? " · fee about " + h(usd2(m.preTrade.estFee)) : ""}</dd></div>` : "") +
+    (m.preTrade?.valid ? `<div><dt>Derive’s check</dt><dd class="x-ok">Passed</dd></div>` : "") +
     `<div><dt>How it is sent</dt><dd>As two orders, one after the other. Derive’s margin rules apply.</dd></div>`;
   return (
     `<div class="x-review">${left}<div class="x-rcol"><div class="x-card x-det-card"><dl class="x-rows">${rows}</dl>${m.preTrade && !m.preTrade.valid && !(m.balance !== null && m.balance < q.worstLoss) ? `<p class="x-warn">Derive would refuse this: ${h(m.preTrade.reason || "no reason given")}</p>` : ""}${noSubHint}` +
