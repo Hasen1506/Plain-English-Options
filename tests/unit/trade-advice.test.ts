@@ -3,6 +3,8 @@ import { describe, expect, it } from "vitest";
 import fc from "fast-check";
 import fx from "../fixtures/option-feeds.json" with { type: "json" };
 import { MAX_COST_SHARE, closeNowCost, entryCost } from "../../src/lib/costs.ts";
+import { oddsFor } from "../../src/lib/market.ts";
+import { holdingText } from "../../src/ui/perpViews.ts";
 import { addPlan, held, reached, readPlans, type Plan } from "../../src/lib/plan.ts";
 import { quoteForRisk, selectSpread, type SpreadQuote } from "../../src/lib/spread.ts";
 import type { Instrument, Position, Ticker } from "../../src/lib/ticker.ts";
@@ -25,6 +27,23 @@ function quote(s: Side, target: number, risk = 250): SpreadQuote {
   if (!r.ok) throw new Error(r.reason);
   return r.quote;
 }
+
+describe("chances and holding costs", () => {
+  it("any profit is likelier than the full win, and both are real chances", () => {
+    const q = quote(deribit, 1750), o = oddsFor(q, deribit.data!.ins, deribit.data!.tk, now);
+    expect(o.any!).toBeGreaterThan(o.full!);
+    expect(o.full!).toBeGreaterThan(0);
+    expect(o.any!).toBeLessThan(1);
+    expect(oddsFor(q, deribit.data!.ins, {}, now)).toEqual({ any: null, full: null });
+  });
+  it("says what holding a future costs in dollars, never $0.00", () => {
+    expect(holdingText(-0.005)).toBe("You pay about $0.12 a day, about $3.60 a month");
+    expect(holdingText(0.005)).toContain("You receive");
+    expect(holdingText(-0.0001)).toBe("You pay under $0.01 a day, about $0.07 a month");
+    expect(holdingText(0)).toBe("Nothing right now");
+    expect(holdingText(null)).toBe("—");
+  });
+});
 
 describe("what it costs to get in", () => {
   it("counts fees and the gap to the fair price, and stops above the limit", () => {

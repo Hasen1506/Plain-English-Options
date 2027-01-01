@@ -75,7 +75,7 @@ export async function mockCall(sid: string, scenario: string, method: string, pa
   }
 }
 
-const ERC20 = new Interface(["function approve(address,uint256)", "function balanceOf(address) view returns (uint256)", "function allowance(address,address) view returns (uint256)"]);
+const ERC20 = new Interface(["function mint(address,uint256)", "function approve(address,uint256)", "function balanceOf(address) view returns (uint256)", "function allowance(address,address) view returns (uint256)"]);
 const AM = new Interface(["function deposit(address,uint256,uint64,address)", "function depositToNewSubaccount(address,uint256,uint32,address)"]);
 
 /** An injected EIP-1193 provider whose signatures come from a fixed test key held in Node, with a tiny fake chain for deposits. */
@@ -163,6 +163,7 @@ export async function injectWallet(page: Page, sid: string, opts: WalletOpts = {
           return hash;
         }
         const e = ERC20.parseTransaction({ data: tx.data });
+        if (e?.name === "mint") usdc += e.args[1] as bigint;
         if (e?.name === "approve") allowance = e.args[1] as bigint;
         const a = AM.parseTransaction({ data: tx.data });
         if (a) {

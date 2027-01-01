@@ -42,6 +42,7 @@ test.describe("perps: markets and the plain-English builder", () => {
     expect(q.n).toBeCloseTo(Math.floor((500 / q.entry) * 1000) / 1000, 9);
     await expect(page.locator("#perpSize")).toContainText(`Buy ${q.amount}`);
     await expect(page.locator("#perpFunding")).toContainText("/yr");
+    await expect(page.locator("#perpFunding")).toContainText(/You (pay|receive) .* a day, .* a month/);
     await expect(page.locator("#perpFee")).toContainText("taker");
     await expect(page.locator("#perpLoss")).toContainText("you have lost the $");
     await expect(page.locator("#perpConfirm")).toHaveText("Connect wallet to trade");

@@ -3,7 +3,8 @@
 // produced (sells − buys) minus every fee. Two closed legs of the same
 // currency, expiry and type, one opened long and one opened short with the same
 // total size, form a closed spread; its P&L is the sum of the two legs.
-// Settlement at expiry is not a trade, so expired positions show as open here.
+// Settlement at expiry is not a trade: settledAsTrades turns what the exchange paid
+// out at the end into the closing trade it stands for.
 
 export interface TradeRow {
   tradeId: string;
@@ -119,6 +120,43 @@ export function summariseLegs(trades: TradeRow[]): LegSummary[] {
   return out;
 }
 
+/** An option that reached its end: what the exchange paid (or took) for it. */
+export interface Settlement {
+  instrument: string;
+  amount: number; // + held, − sold
+  value: number; // cash, same sign as amount
+  expiry: number; // ms
+}
+
+/** private/get_option_settlement_history */
+export function parseSettlements(raw: unknown): Settlement[] {
+  const list = isObj(raw) && Array.isArray(raw.settlements) ? raw.settlements : [];
+  const out: Settlement[] = [];
+  for (const s of list) {
+    if (!isObj(s) || typeof s.instrument_name !== "string") continue;
+    const amount = num(s.amount, NaN), value = num(s.settlement_value, NaN), expiry = num(s.expiry, NaN);
+    if (!Number.isFinite(value) || !Number.isFinite(expiry) || !amount || !Number.isFinite(amount)) continue;
+    out.push({ instrument: s.instrument_name, amount, value, expiry: expiry * 1000 });
+  }
+  return out;
+}
+
+const SETTLED = "settled:";
+
+/**
+ * Settlements as closing trades at the price paid out, without a fee. Only where the known
+ * trades add up to the amount that was settled: otherwise the cost is unknown, and so is the result.
+ */
+export function settledAsTrades(trades: TradeRow[], settlements: Settlement[]): { closing: TradeRow[]; unknown: string[] } {
+  const net = new Map(summariseLegs(trades).map((l) => [l.instrument, l.net]));
+  const closing: TradeRow[] = [], unknown: string[] = [];
+  for (const s of settlements) {
+    if (Math.abs((net.get(s.instrument) ?? 0) - s.amount) > EPS) unknown.push(s.instrument);
+    else closing.push({ tradeId: SETTLED + s.instrument, orderId: "", instrument: s.instrument, direction: s.amount > 0 ? "sell" : "buy", price: s.value / s.amount, amount: Math.abs(s.amount), fee: 0, timestamp: s.expiry, realizedPnl: null });
+  }
+  return { closing, unknown };
+}
+
 export interface ClosedSpread {
   long: LegSummary;
   short: LegSummary;
@@ -127,6 +165,7 @@ export interface ClosedSpread {
   fees: number;
   openedAt: number;
   closedAt: number;
+  heldToEnd: boolean; // at least one option was paid out at expiry instead of being sold
 }
 
 const family = (name: string) => name.replace(/-[\d_.]+-([CP])$/, "-$1");
@@ -139,12 +178,14 @@ export function closedSpreads(trades: TradeRow[]): { spreads: ClosedSpread[]; cl
   const shorts = closed.filter((l) => l.firstSide === "sell").sort((a, b) => a.openedAt - b.openedAt);
   const spreads: ClosedSpread[] = [];
   const used = new Set<LegSummary>();
+  const ends = trades.filter((t) => t.tradeId.startsWith(SETTLED));
+  const ended = (l: LegSummary) => ends.some((t) => t.instrument === l.instrument && t.timestamp === l.closedAt);
   for (const L of longs) {
     const S = shorts.find((s) => !used.has(s) && family(s.instrument) === family(L.instrument) && Math.abs(s.sold - L.bought) < EPS);
     if (!S) continue;
     used.add(S);
     used.add(L);
-    spreads.push({ long: L, short: S, size: L.bought, pnl: L.pnl + S.pnl, fees: L.fees + S.fees, openedAt: Math.min(L.openedAt, S.openedAt), closedAt: Math.max(L.closedAt, S.closedAt) });
+    spreads.push({ long: L, short: S, size: L.bought, pnl: L.pnl + S.pnl, fees: L.fees + S.fees, openedAt: Math.min(L.openedAt, S.openedAt), closedAt: Math.max(L.closedAt, S.closedAt), heldToEnd: ended(L) || ended(S) });
   }
   return { spreads: spreads.sort((a, b) => b.closedAt - a.closedAt), closedSingles: closed.filter((l) => !used.has(l)), open };
 }

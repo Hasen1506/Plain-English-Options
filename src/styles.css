@@ -354,3 +354,10 @@ body.is-mainnet .x-bal { box-shadow: 0 0 0 2px #b3261e; }
 .x-alert.is-down { background: #F7C6BC; color: #5a1710; }
 .x-alert.is-quiet { background: #fff; color: #151515; }
 .x-alert p { margin: 0 0 12px; font: 400 15px/1.45 var(--sans); }
+
+/* practice money and phone steps in the wallet sheet */
+.x-prac { margin: 12px 0; font: 400 14px/1.5 var(--sans); }
+.x-prac summary { cursor: pointer; font-weight: 600; min-height: 32px; display: flex; align-items: center; }
+.x-prac ol, ol.x-prac { margin: 6px 0; padding-left: 20px; display: grid; gap: 10px; }
+.x-prac a { text-decoration: underline; }
+.x-prac .x-mono, #copyStep { overflow-wrap: anywhere; }

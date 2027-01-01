@@ -21,6 +21,10 @@ test("find a trade: real prices are look-only, practice goes through to a filled
   await answerFind(page);
   await expect(page.locator(".s-result h2")).toHaveText(/^Pay \$[\d,.]+\. Get up to \$[\d,.]+ back\.$/);
   await expect(page.locator(".s-result")).toContainText("If you closed right away, you would lose about$");
+  await expect(page.locator(".s-result")).toContainText(/Chance of making any moneyAbout \d+%/);
+  await expect(page.locator(".s-result")).toContainText(/Chance of making the mostAbout \d+%/);
+  await expect(page.locator(".s-result")).toContainText(/If ETH ends where it is nowYou lose \$/);
+  await expect(page.locator(".s-result")).toContainText("loses value as the end gets closer");
   await shot(page, "A-find");
   await noSideways(page);
   // no way to an order from real prices
@@ -180,6 +184,18 @@ test("Deribit and Delta India show prices only, and practice goes back to Derive
   await expect(page.locator("[data-do=exch][data-v=derive]")).toHaveAttribute("aria-pressed", "true");
   await expect(page.locator("[data-do=net][data-v=practice]")).toHaveAttribute("aria-pressed", "true");
   expect(sent.filter((m) => /private|POST|order/i.test(m))).toEqual([]);
+});
+
+test("the chosen coin's prices come before the other coins' lists", async ({ page }) => {
+  const sent: string[] = [];
+  page.on("websocket", (ws) => ws.on("framesent", (f) => sent.push(String(f.payload))));
+  await openApp(page);
+  const lists = () => sent.flatMap((m, i) => (m.includes("get_all_instruments") ? [{ i, coin: (JSON.parse(m) as { params: { currency: string } }).params.currency }] : []));
+  await expect.poll(() => lists().length).toBe(7); // every coin is still checked, once
+  const prices = sent.findIndex((m) => m.includes("get_tickers") && m.includes('"ETH"'));
+  expect(lists()[0]!.coin).toBe("ETH");
+  expect(lists()[0]!.i).toBeLessThan(prices);
+  expect(lists()[1]!.i).toBeGreaterThan(prices);
 });
 
 test("without the code, the app shows no prices and connects to nothing @mobile", async ({ page }) => {

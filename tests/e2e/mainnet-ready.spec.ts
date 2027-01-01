@@ -31,6 +31,20 @@ test.describe("one-tap trading (session key)", () => {
     expect(app.wallet!.typedData.length).toBe(signed + 1);
   });
 
+  test("switching network drops the one-tap key: it was registered on the other network", async ({ page }) => {
+    await openApp(page);
+    await connectWallet(page, { oneTap: "enable" });
+    await expect(page.locator("#balNet")).toContainText("one-tap");
+    await toMainnet(page);
+    const st = () => page.evaluate(() => (window as unknown as { __peo: { state: () => { wallet: { oneTap: boolean; sessionKey: string | null } } } }).__peo.state().wallet);
+    expect(await st()).toMatchObject({ oneTap: false, sessionKey: null });
+    // signing in there offers a new key instead of reusing the old one
+    await page.locator("#balBtn").click();
+    await page.locator("#signIn").click();
+    await page.locator("#tapLater").click();
+    await expect(page.locator("#balNet")).not.toContainText("one-tap");
+  });
+
   test("without one-tap every order is a wallet prompt (3 signatures)", async ({ page }) => {
     const app = await openApp(page);
     await connectWallet(page);
@@ -72,6 +86,20 @@ test.describe("onboarding, deposit and withdraw", () => {
     await page.locator("#tapLater").click();
     await expect(page.locator("#bal")).toHaveText("$750.00");
     await expect(page.locator("#balNet")).toContainText("RU1");
+  });
+
+  test("practice money: where to get test ETH, and test USDC from the app itself", async ({ page }) => {
+    const app = await openApp(page, "noaccount", { usdc: 0 });
+    await page.locator("#balBtn").click();
+    await page.locator("#signIn").click();
+    await expect(page.locator("#practiceHelp a")).toHaveCount(2);
+    await expect(page.locator("#practiceHelp")).toContainText(app.wallet!.address);
+    await expect(page.locator("#depWallet")).toContainText("0 USDC");
+    await page.locator("#mintBtn").click();
+    await expect(page.locator("#mintStep")).toContainText("Done", { timeout: 15_000 });
+    await expect(page.locator("#depWallet")).toContainText("1000 USDC");
+    await page.locator("#depAmt").fill("750");
+    await expect(page.locator("#depGo")).toBeEnabled();
   });
 
   test("deposit into the existing subaccount, then withdraw with a wallet signature", async ({ page }) => {
@@ -156,6 +184,16 @@ test.describe("dry run, kill switch, history, limits", () => {
     await expect(page.locator("#orderHistory tbody tr")).toHaveCount(4);
     await expect(page.locator("#pnlTotal")).toContainText("Realised on closed spreads: −$");
   });
+
+  test("History counts a spread held to the end, and names what it can't count", async ({ page }) => {
+    await openApp(page, "expired");
+    await connectWallet(page);
+    await page.locator("[data-view=history]").click();
+    await expect(page.locator("#closedSpreads tbody tr")).toHaveCount(1);
+    await expect(page.locator("#closedSpreads")).toContainText("Held to the end");
+    await expect(page.locator("#pnlTotal")).toContainText("$67.00"); // worth 100, paid 30, fees 3
+    await expect(page.locator("#histNote")).toContainText("BTC-20261002-90000-C");
+  });
 });
 
 test.describe("MetaMask mobile in-app browser behaviour @mobile", () => {
@@ -177,5 +215,18 @@ test.describe("MetaMask mobile in-app browser behaviour @mobile", () => {
     await openApp(page, "default", { wallet: false });
     await page.locator("#balBtn").click();
     await expect(page.locator("#mmLink")).toHaveAttribute("href", /^https:\/\/metamask\.app\.link\/dapp\//);
+    // the private code is copied, never put in MetaMask's link
+    expect(await page.locator("#mmLink").getAttribute("href")).not.toMatch(/code/);
+    await page.evaluate(() => Object.defineProperty(navigator, "clipboard", { value: { writeText: async (t: string) => void ((window as unknown as { copied: string }).copied = t) } }));
+    await page.locator("#copyLink").click();
+    await expect(page.locator("#copyStep")).toContainText("Copied");
+    const link = await page.evaluate(() => (window as unknown as { copied: string }).copied);
+    expect(link).toMatch(/#code=testcode$/);
+    // and the lock takes the whole link
+    await page.evaluate(() => localStorage.removeItem("peo-code"));
+    await page.reload();
+    await page.locator("#lockIn").fill(link);
+    await page.locator("#lock .s-go").click();
+    await expect(page.locator("#start [data-v=find]")).toBeVisible();
   });
 });

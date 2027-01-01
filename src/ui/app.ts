@@ -5,10 +5,10 @@ import { DeriveClient, DeriveRpcError, type Status } from "../net/client.ts";
 import { ensureChain, friendlyWalletError, walletSigner, type ActionSigner, type Eip1193 } from "../net/signer.ts";
 import { cancelOrder, closePosition, closeSpread, placeSpread, preTradeCheck, type PreTrade, type SpreadResult } from "../net/trader.ts";
 import { registerSessionKey, revokeSessionKey, sessionKeyUsable, sessionSigner, type SessionKeyHandle } from "../net/sessionKey.ts";
-import { checkDepositAmount, collateralFor, depositRoute, estimateDepositGas, fromUnits, parseRiskUniverses, planDeposit, readToken, calldata, riskUniverseForOptions, sendStep, waitReceipt, withdraw, type DepositPlan, type RiskUniverse } from "../net/onchain.ts";
+import { checkDepositAmount, collateralFor, depositRoute, estimateDepositGas, fromUnits, mintTestUsdc, parseRiskUniverses, planDeposit, readToken, calldata, riskUniverseForOptions, sendStep, waitReceipt, withdraw, type DepositPlan, type RiskUniverse } from "../net/onchain.ts";
 import { ReadOnlyRpc, debugSpread } from "../net/dryrun.ts";
 import { isNoAccount } from "../net/account.ts";
-import { closedSpreads, parseOrders, parseTrades, type ClosedSpread, type LegSummary, type OrderRow, type TradeRow } from "../lib/history.ts";
+import { closedSpreads, parseOrders, parseSettlements, parseTrades, settledAsTrades, type ClosedSpread, type LegSummary, type OrderRow, type TradeRow } from "../lib/history.ts";
 import { parseLeverageCap, parseMaxCost } from "../lib/guards.ts";
 import { cancelEverything, closeAll, type KillLeg } from "../net/perpTrader.ts";
 import { isPerpName } from "../lib/perp.ts";
@@ -30,8 +30,9 @@ import {
   type Ticker,
 } from "../lib/ticker.ts";
 import { initialState, reduce, type Action, type BuilderState, type QuoteResult } from "../lib/state.ts";
-import { expiriesFor, liveQuote, pickTargets, smileFor, spotOf, targetsFor } from "../lib/market.ts";
+import { expiriesFor, liveQuote, oddsFor, pickTargets, smileFor, spotOf, targetsFor } from "../lib/market.ts";
 import { confirmState } from "../lib/guards.ts";
+import { privateLink } from "../lock.ts";
 import { escapeHtml as h, money, price, signedMoney, usd2, type ExpiryLabel } from "../lib/format.ts";
 import { createShell, type FindMarket } from "../start/shell.ts";
 import { createDeribitFeed } from "../venues/options/deribit.ts";
@@ -140,6 +141,7 @@ export function startApp(opts: AppOptions = {}) {
         e.tk = parseTickers(r);
         e.at = now();
         e.failed = false;
+        void loadRest();
         const sp = spotOf(e.tk).spot;
         if (a === S.asset && sp) dispatch({ type: "spot", spot: sp });
         else if (a === S.asset) refresh();
@@ -155,9 +157,12 @@ export function startApp(opts: AppOptions = {}) {
       });
   }
 
-  function loadInstruments(a: Asset) {
-    const g = gen;
-    client
+  const loading = new Set<string>(); // "<gen>|<coin>"
+  function loadInstruments(a: Asset): Promise<void> {
+    const g = gen, k = `${g}|${a}`;
+    if (loading.has(k)) return Promise.resolve();
+    loading.add(k);
+    return client
       .getAllInstruments(a)
       .then((raw) => {
         if (g !== gen) return;
@@ -167,7 +172,20 @@ export function startApp(opts: AppOptions = {}) {
       })
       .catch((e) => {
         if (g === gen && e instanceof DeriveRpcError) instLoaded[a] = true; // refused: not sold here. Anything else is retried
-      });
+      })
+      .finally(() => loading.delete(k));
+  }
+  /**
+   * The other coins' lists, one at a time, so coins with nothing on sale are not offered.
+   * They are big: on a slow phone they must not hold up the prices of the coin in use.
+   */
+  let restBusy = -1;
+  async function loadRest() {
+    const g = gen;
+    if (restBusy === g || wsStatus !== "open") return;
+    restBusy = g;
+    for (const a of ASSETS) if (g === gen && !instLoaded[a]) await loadInstruments(a);
+    if (restBusy === g) restBusy = -1;
   }
 
   function loadPerp(a: Asset) {
@@ -216,7 +234,7 @@ export function startApp(opts: AppOptions = {}) {
     const prevKey = S.expiryKey, prevAsset = S.asset;
     S = reduce(S, a);
     if (S.asset !== prevAsset) {
-      if (!inst[S.asset]) loadInstruments(S.asset);
+      if (!inst[S.asset]) void loadInstruments(S.asset);
       else syncExpiries();
     }
     if (S.expiryKey && (S.expiryKey !== prevKey || S.asset !== prevAsset)) fetchTk(S.asset, S.expiryKey, true);
@@ -260,6 +278,7 @@ export function startApp(opts: AppOptions = {}) {
       target: S.target,
       dateLong: ex.long,
       probability: q.probability,
+      chanceAny: oddsFor(q.quote, inst[S.asset] ?? [], curTk()?.tk ?? {}, now()).any,
       netName: NETWORKS[net].name,
       mainnet: net === "mainnet",
       subs: W.subs,
@@ -747,10 +766,10 @@ export function startApp(opts: AppOptions = {}) {
 
   // ---------- history ----------
   const hist = $("history");
-  const H = { spreads: [] as ClosedSpread[], singles: [] as LegSummary[], trades: [] as TradeRow[], orders: [] as OrderRow[], perps: [] as PerpHistoryRow[], perpTotal: 0, fundingError: null as string | null, loading: false, error: null as string | null, sub: null as number | null };
+  const H = { spreads: [] as ClosedSpread[], singles: [] as LegSummary[], trades: [] as TradeRow[], orders: [] as OrderRow[], perps: [] as PerpHistoryRow[], perpTotal: 0, fundingError: null as string | null, note: null as string | null, loading: false, error: null as string | null, sub: null as number | null };
   function renderHistory() {
     const mine = H.sub === W.sel;
-    hist.innerHTML = historyHtml({ connected: W.st === "on", netName: NETWORKS[net].name, subId: W.sel, spreads: mine ? H.spreads : [], closedSingles: mine ? H.singles.filter((l) => !isPerpName(l.instrument)) : [], trades: mine ? H.trades : [], orders: mine ? H.orders : [], loading: H.loading, error: H.error });
+    hist.innerHTML = historyHtml({ connected: W.st === "on", netName: NETWORKS[net].name, subId: W.sel, spreads: mine ? H.spreads : [], closedSingles: mine ? H.singles.filter((l) => !isPerpName(l.instrument)) : [], trades: mine ? H.trades : [], orders: mine ? H.orders : [], loading: H.loading, error: H.error, note: mine ? H.note : null });
     if (W.st === "on" && W.sel !== null && mine) hist.querySelector(".x-card")!.insertAdjacentHTML("afterend", perpHistoryHtml(H.perps, H.perpTotal, H.fundingError));
   }
   async function loadHistory() {
@@ -762,8 +781,17 @@ export function startApp(opts: AppOptions = {}) {
     try {
       const [t, o] = await Promise.all([client.call("private/get_trade_history", { subaccount_id: id, page_size: 200 }), client.call("private/get_order_history", { subaccount_id: id, page_size: 100 })]);
       if (g !== gen) return;
-      const trades = parseTrades(t);
-      const cs = closedSpreads(trades.filter((x) => !isPerpName(x.instrument)));
+      const trades = parseTrades(t), optionTrades = trades.filter((x) => !isPerpName(x.instrument));
+      let ended: ReturnType<typeof settledAsTrades> = { closing: [], unknown: [] };
+      let note: string | null = null;
+      try {
+        ended = settledAsTrades(optionTrades, parseSettlements(await client.call("private/get_option_settlement_history", { subaccount_id: id })));
+        if (ended.unknown.length) note = `Not counted, because what was paid for them is not in the latest trades: ${ended.unknown.join(", ")}.`;
+      } catch (e) {
+        note = "Trades held to the end are missing here: " + (e as Error).message;
+      }
+      if (g !== gen) return;
+      const cs = closedSpreads([...optionTrades, ...ended.closing]);
       let funding: ReturnType<typeof parseFunding> = [];
       H.fundingError = null;
       try {
@@ -774,7 +802,7 @@ export function startApp(opts: AppOptions = {}) {
       }
       if (g !== gen) return;
       const ph = perpHistoryRows(trades, funding);
-      Object.assign(H, { trades, orders: parseOrders(o), spreads: cs.spreads, singles: cs.closedSingles, perps: ph.rows, perpTotal: ph.total, sub: id });
+      Object.assign(H, { trades, orders: parseOrders(o), spreads: cs.spreads, singles: cs.closedSingles, perps: ph.rows, perpTotal: ph.total, note, sub: id });
     } catch (e) {
       H.error = "Could not load history: " + (e as Error).message;
     }
@@ -939,10 +967,20 @@ export function startApp(opts: AppOptions = {}) {
     if (W.st === "noaccount" && W.provider) return void openDepositSheet("new");
     const p = eth();
     if (!p) {
-      const here = location.host + location.pathname;
-      return void openSheet(
-        `<h2>No wallet found</h2><p>Open this page in a browser with MetaMask, Rabby or another injected wallet to trade on Derive.</p><p>On a phone: <a id="mmLink" href="https://metamask.app.link/dapp/${h(here)}" rel="noopener">open it in the MetaMask app</a>.</p>`,
+      const here = location.host + location.pathname; // never the private code: this link goes through MetaMask's server
+      openSheet(
+        `<h2>No wallet found</h2><p>Open this page in a browser with MetaMask, Rabby or another injected wallet to trade on Derive.</p><p>On a phone:</p><ol class="x-prac"><li><button type="button" class="x-edit x-small" id="copyLink">Copy your private link</button></li><li><a id="mmLink" href="https://metamask.app.link/dapp/${h(here)}" rel="noopener">Open this page in the MetaMask app</a></li><li>Paste the link where it asks for your code</li></ol><p class="x-step" id="copyStep" role="status"></p>`,
       );
+      $("copyLink").onclick = async () => {
+        const say = $("copyStep");
+        try {
+          await navigator.clipboard.writeText(privateLink());
+          say.textContent = "Copied. Keep this link to yourself.";
+        } catch {
+          say.textContent = "Copy this yourself, and keep it to yourself: " + privateLink();
+        }
+      };
+      return;
     }
     let accounts: unknown;
     try {
@@ -1086,7 +1124,7 @@ export function startApp(opts: AppOptions = {}) {
       return;
     }
     const c = route.collateral;
-    const my = openSheet(depositSheetHtml({ mode, netName: NET.name, mainnet: isMain(), asset: assetName, riskUniverse: ru, riskUniverseName: ruName(ru), subId: target?.id ?? null, walletUsdc: null, minDeposit: c.minDepositUsd, noAccount: W.st === "noaccount" }));
+    const my = openSheet(depositSheetHtml({ mode, netName: NET.name, mainnet: isMain(), asset: assetName, riskUniverse: ru, riskUniverseName: ruName(ru), subId: target?.id ?? null, walletUsdc: null, minDeposit: c.minDepositUsd, noAccount: W.st === "noaccount", wallet: from }));
     const live = () => my === sheetGen;
     const amt = $<HTMLInputElement>("depAmt"), go = $<HTMLButtonElement>("depGo"), step = $("depStep");
     const real = document.getElementById("depReal") as HTMLInputElement | null;
@@ -1095,6 +1133,26 @@ export function startApp(opts: AppOptions = {}) {
     let phase: "input" | "review" | "sending" | "sent" = "input";
     const before = W.subs.map((x) => x.id);
     const v0 = target?.value ?? 0;
+    const mint = document.getElementById("mintBtn") as HTMLButtonElement | null;
+    if (mint)
+      mint.onclick = async () => {
+        const say = (t: string) => live() && ($("mintStep").textContent = t);
+        mint.disabled = true;
+        say("Confirm in your wallet. This is practice money on the test network.");
+        try {
+          const hash = await mintTestUsdc(p, NET, from);
+          say("Waiting for the test network…");
+          await waitReceipt(p, hash);
+          walletUnits = await readToken(p, c.erc20, calldata.balanceOf(from));
+          if (!live()) return;
+          $("depWallet").textContent = `In your wallet: ${fromUnits(walletUnits, c.decimals)} USDC`;
+          say("Done. You can deposit it now.");
+          sync();
+        } catch (e) {
+          say("No test USDC yet: " + friendlyWalletError(e).message + " If you have no test ETH, get that first.");
+        }
+        mint.disabled = false;
+      };
     const sync = () => {
       if (phase === "input") {
         const r = checkDepositAmount(amt.value, c, walletUnits);
@@ -1362,7 +1420,7 @@ export function startApp(opts: AppOptions = {}) {
           loadCurrencies();
           loadUniverses();
           ASSETS.forEach(loadPerp);
-          for (const a of ASSETS) if (!inst[a]) loadInstruments(a); // so coins with nothing on sale are not offered
+          if (!inst[S.asset]) void loadInstruments(S.asset); // the others follow once this coin has prices
           if (S.expiryKey) fetchTk(S.asset, S.expiryKey, true);
           if (W.st === "on" && W.session) void loadSubs();
           perps.onOpen();
@@ -1391,6 +1449,8 @@ export function startApp(opts: AppOptions = {}) {
     for (const k of Object.keys(currencies)) delete currencies[k];
     const hadWallet = W.st !== "none";
     W.signer = null;
+    forgetSession(); // the one-tap key was registered on the network we are leaving
+    W.tapAsked = false;
     W.subs = [];
     W.sel = null;
     W.st = hadWallet ? "reconnect" : "none";
@@ -1434,7 +1494,7 @@ export function startApp(opts: AppOptions = {}) {
     ASSETS.forEach(loadPerp);
   }, 300_000);
   setInterval(() => {
-    if (wsStatus === "open") for (const a of ASSETS) if (!instLoaded[a]) loadInstruments(a);
+    void loadRest();
   }, 15_000);
   setInterval(() => {
     if (W.st === "on" && !R.busy) void loadSubs();
@@ -1516,7 +1576,7 @@ export function startApp(opts: AppOptions = {}) {
       const q = stale ? null : quote();
       if (!q?.quote) return { quote: null, fail: q?.fail ?? "no-data", smallest: q?.smallest, profitAt: null };
       const spec = specOf(q.quote);
-      return { quote: q.quote, fail: null, bookLimited: q.bookLimited, profitAt: (x) => profitAt(spec, x) };
+      return { quote: q.quote, fail: null, bookLimited: q.bookLimited, odds: oddsFor(q.quote, inst[S.asset] ?? [], e!.tk, now()), profitAt: (x) => profitAt(spec, x) };
     },
   };
   // Deribit and Delta India are prices only. Nothing connects to them until they are picked,
@@ -1531,7 +1591,8 @@ export function startApp(opts: AppOptions = {}) {
   function sides(i: Instrument): Side[] {
     const a = ASSETS.find((x) => x === i.currency), key = i.expiryKey, fresh = (at: number) => now() - at <= QUOTE_MAX_AGE_MS;
     if (a && net === "mainnet" && feed) {
-      if (inst[a]?.some((x) => x.expiryKey === key)) fetchTk(a, key);
+      if (!instLoaded[a]) void loadInstruments(a);
+      else if (inst[a]?.some((x) => x.expiryKey === key)) fetchTk(a, key);
     }
     const e = a && TK[tkKey(a, key)];
     const derive: Side = {

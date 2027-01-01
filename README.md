@@ -40,6 +40,7 @@ The looks talk to an exchange only through the `FindMarket` interface in `src/st
 
 - **No good trade here** (`src/lib/costs.ts`): costs to get in are the fees plus what is paid above the exchange's own mark price. The result also shows what closing straight away would lose, with both gaps and both lots of fees. Above 10% of the money at risk, the screen says so first, and offers a later date or "Show it anyway".
 - **Cheapest exchange** (`src/venues/options/compare.ts`): on real prices, the same coin, direction, date and both strikes, at the largest size every exchange can sell, ranked by total cost with every fee in. Delta India's contracts end 4 hours later that day, and the screen says so. Orders only go to Derive.
+- **Chances** (`oddsFor` in `src/lib/market.ts`): the chance of any profit and of the full win, as the option prices imply them. Only in find mode and on the order screen, never on `check.html`.
 - **Exit plan** (`src/lib/plan.ts`): before the order, pick where to take the win and where to cut the loss. Both are on by default, at half. The app checks every 30 seconds with what selling would really bring (bid, ask and fees), needs two checks in a row, and alerts once per trade. It works only while the app is open with the wallet connected, and it never sells. Plans are kept in the browser.
 - **Looks**: new visitors get Questions. "Change the look" has the other three.
 
@@ -204,7 +205,7 @@ See "Funding mainnet" in `docs/qa-mainnet.md` sections 5–7. In short: hold USD
 ## Known limits
 
 - Without one-tap trading, a spread is three wallet signatures (so the unwind is ready).
-- History counts trades only: a spread held to expiry settles in cash and is not a trade, so it stays out of the realised P&L table.
+- History adds up the latest 200 trades plus what Derive paid out at expiry (`private/get_option_settlement_history`). An expired option whose opening trades are older than that is named, not counted. A fee at expiry, if Derive takes one, is not included.
 - WalletConnect is not built (needs a project id); use an injected wallet such as the MetaMask in-app browser.
 - RFQ execution is not used: testnet makers do not quote RFQs. `private/rfq_get_best_quote` is used as a no-signature margin and fee check before you confirm.
 - Perp liquidation price is an estimate from the subaccount's maintenance headroom assuming only that perp moves; options and other perps in the same subaccount move it too. Derive's own figure is shown in Portfolio when it reports one.

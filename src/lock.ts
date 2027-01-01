@@ -13,6 +13,20 @@ async function matches(code: string): Promise<boolean> {
   return hex === (import.meta.env.VITE_E2E === "1" ? E2E_HASH : HASH);
 }
 
+/** The code on its own, or from a pasted private link. */
+const fromInput = (s: string) => s.split("#code=").pop()!;
+
+/** This page's address with the code in it, for the user's other browser. Never send it anywhere. */
+export function privateLink(): string {
+  let code: string | null = null;
+  try {
+    code = window.localStorage.getItem(KEY);
+  } catch {
+    /* the plain address, then */
+  }
+  return location.origin + location.pathname + (code ? "#code=" + code : "");
+}
+
 /** Resolves once the right code was given: in the link (#code=…), saved on this device, or typed. */
 export async function unlocked(): Promise<void> {
   let store: Storage | null = null;
@@ -32,7 +46,8 @@ export async function unlocked(): Promise<void> {
   return new Promise((done) => {
     box.querySelector("form")!.onsubmit = async (e) => {
       e.preventDefault();
-      if (await matches(input.value)) done(open(input.value));
+      const code = fromInput(input.value);
+      if (await matches(code)) done(open(code));
       else wrong.hidden = false;
     };
   });

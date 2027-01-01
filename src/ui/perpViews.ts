@@ -22,6 +22,14 @@ export function fundingText(rph: number | null | undefined): string {
   return `${pctSigned(rph, 4)}/h · ${pctSigned(fundingApr(rph), 1)}/yr`;
 }
 
+/** What holding costs at today's rate: "You pay about $0.12 a day, about $3.60 a month". */
+export function holdingText(perHour: number | null): string {
+  if (perHour === null || !Number.isFinite(perHour)) return "—";
+  if (!perHour) return "Nothing right now";
+  const day = Math.abs(perHour) * 24, say = (v: number) => (v < 0.01 ? "under $0.01" : "about " + usd2(v));
+  return `You ${perHour > 0 ? "receive" : "pay"} ${say(day)} a day, ${say(day * 30)} a month`;
+}
+
 const compact = (v: number | null): string => {
   if (v == null || !Number.isFinite(v)) return "—";
   const a = Math.abs(v);
@@ -106,7 +114,6 @@ export function perpPanelHtml(m: PerpPanelModel): string {
       ? `<div><dt>Exchange check</dt><dd class="x-ok" id="perpMarginOk">Passes margin${m.margin.postIM !== null ? ` · ${h(usd2(m.margin.postIM))} free after` : ""}</dd></div>`
       : `<div><dt>Exchange check</dt><dd class="x-dn" id="perpMarginBad">Not enough margin for this size</dd></div>`
     : "";
-  const fundingHr = q.fundingHourly;
   const rows =
     builderRow +
     `<div><dt>Size</dt><dd id="perpSize">${side} ${h(q.amount)} <span class="x-mono">${h(q.inst.name)}</span> · ${h(usd2(q.notional))} position</dd></div>` +
@@ -115,7 +122,7 @@ export function perpPanelHtml(m: PerpPanelModel): string {
     (q.orderType === "market" ? `<div><dt>Price protection</dt><dd>Never fills worse than ${h(perpPrice(Number(q.limitPrice)))} (${pctSigned(Number(q.limitPrice) / q.entry - 1, 2)})</dd></div>` : "") +
     `<div><dt>Liquidation</dt><dd id="perpLiq"${q.liqPrice !== null && Math.abs(q.liqMove ?? 1) < 0.1 ? ' class="x-dn"' : ""}>${q.liqPrice === null ? (m.connected ? `None at this size (${m.marginMode === "isolated" ? "isolated" : "cross"} margin)` : "Connect to see") : `${h(perpPrice(q.liqPrice))} (${pctSigned(q.liqMove)})`}</dd></div>` +
     `<div><dt>Est. fees</dt><dd id="perpFee">${h(feeWords(q))}</dd></div>` +
-    `<div><dt>Funding</dt><dd id="perpFunding">${h(fundingText(q.fundingRate))}${fundingHr !== null ? ` · you ${fundingHr >= 0 ? "receive" : "pay"} ≈ ${h(usd2(Math.abs(fundingHr)))}/h` : ""}</dd></div>` +
+    `<div><dt>Cost of holding</dt><dd id="perpFunding">${h(holdingText(q.fundingHourly))}<br><small>Funding ${h(fundingText(q.fundingRate))}. The rate changes every hour.</small></dd></div>` +
     `<div><dt>Margin used</dt><dd>${h(usd2(q.marginUsed))} initial (${(q.inst.imReq * 100).toFixed(1)}% of size)</dd></div>` +
     (q.takeProfit ? `<div><dt>Take-profit</dt><dd class="x-up">${h(perpPrice(Number(q.takeProfit)))} · ≈ +${h(usd2(Math.max(0, q.gainAtTp ?? 0)))}</dd></div>` : "") +
     (q.stopLoss ? `<div><dt>Stop-loss</dt><dd class="x-dn">${h(perpPrice(Number(q.stopLoss)))} · ≈ −${h(usd2(Math.max(0, q.lossAtSl ?? 0)))}</dd></div>` : "") +

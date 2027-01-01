@@ -4,9 +4,10 @@
 // The public page (check.html) passes no market, so find mode does not exist there.
 // This file must never import network or wallet code: tests/unit/start.test.ts checks.
 
-import { escapeHtml as h, money, price, usd2, type ExpiryLabel } from "../lib/format.ts";
+import { escapeHtml as h, money, pct, price, usd2, type ExpiryLabel } from "../lib/format.ts";
 import type { Direction } from "../lib/pricing.ts";
 import type { SpreadQuote } from "../lib/spread.ts";
+import type { Odds } from "../lib/market.ts";
 import { MAX_COST_SHARE, closeNowCost, entryCost } from "../lib/costs.ts";
 import type { Comparison } from "../venues/options/compare.ts";
 import { CHARGES, DEFAULT_BROKERAGE, INDICES, checkTrade, readTip, type IndexId } from "./charges.ts";
@@ -38,6 +39,8 @@ export interface FindAnswer {
   /** What the exchange takes if the trade wins outright; already inside the quote. */
   endFee?: number;
   profitAt: ((x: number) => number) | null;
+  /** What option prices say about its chances. */
+  odds?: Odds;
   /** The same trade on the other exchanges. Real prices only. */
   compare?: Comparison | null;
 }
@@ -286,7 +289,7 @@ export function createShell(o: ShellOptions) {
         compare: a.compare,
       };
     }
-    const quit = closeNowCost(q);
+    const quit = closeNowCost(q), spot = M!.spot(), flat = spot ? a.profitAt!(spot) : null, odds = a.odds;
     const up = q.legs.dir === "up", past = up ? "above" : "below", other = up ? "below" : "above", T = up ? "call" : "put";
     return {
       head: `Pay ${money(q.maxLoss)}. Get up to ${money(q.maxLoss + q.maxProfit)} back.`,
@@ -301,6 +304,8 @@ export function createShell(o: ShellOptions) {
       ],
       compare: a.compare,
       lines: [
+        ...(odds && odds.any !== null && odds.full !== null ? [{ l: "Chance of making any money", v: `About ${pct(odds.any)}` }, { l: "Chance of making the most", v: `About ${pct(odds.full)}` }] : []),
+        ...(flat === null ? [] : [{ l: `If ${name} ends where it is now`, v: `You ${flat < 0 ? "lose" : "make"} ${money(Math.abs(flat))}` }]),
         { l: "Costs to get in, already counted", v: `${usd2(c.cost)} (${Math.round(c.share * 100)}%)` },
         { l: "If you closed right away, you would lose about", v: quit === null ? "Nobody is buying it back" : usd2(quit) },
         { l: "Buy", v: `${price(q.legs.K1)} ${T} at ${unit(q.longPrice)}` },
@@ -311,7 +316,7 @@ export function createShell(o: ShellOptions) {
         { l: "If prices move first, it never costs more than", v: usd2(q.worstLoss) },
         { l: "Ends", v: e.long },
       ],
-      foot: (c.tooMuch ? `Costs take more than ${Math.round(MAX_COST_SHARE * 100)}% of what you could lose, which is a lot. ` : "") + "The most you can make is only paid at the end: if the price gets there early, selling then pays less. " + (a.bookLimited ? "This is smaller than your limit because that is all that is for sale right now. " : "") + "This is arithmetic on live prices. It does not say the trade is a good idea.",
+      foot: (c.tooMuch ? `Costs take more than ${Math.round(MAX_COST_SHARE * 100)}% of what you could lose, which is a lot. ` : "") + "The most you can make is only paid at the end: if the price gets there early, selling then pays less. " + (flat !== null && flat < 0 ? `Waiting costs money too: if ${name} stays where it is, this trade loses value as the end gets closer. ` : "") + (odds && odds.any !== null ? "The chances are what option prices suggest, not a forecast. " : "") + (a.bookLimited ? "This is smaller than your limit because that is all that is for sale right now. " : "") + "This is arithmetic on live prices. It does not say the trade is a good idea.",
       pnl: a.profitAt!,
     };
   }

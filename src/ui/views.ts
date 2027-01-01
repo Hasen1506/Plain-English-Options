@@ -46,6 +46,7 @@ export interface ReviewModel {
   target: number;
   dateLong: string;
   probability: number | null;
+  chanceAny?: number | null; // of any profit at all
   netName: string;
   mainnet: boolean;
   subs: SubaccountInfo[]; // all subaccounts of the wallet
@@ -129,6 +130,7 @@ export function reviewHtml(m: ReviewModel): string {
     `<div><dt>Derive fees</dt><dd>${h(usd2(q.fees))} · taker, both legs</dd></div>` +
     `<div><dt>If you closed right away</dt><dd>${quit === null ? "Nobody is buying it back now" : `You would lose about ${h(usd2(quit))}`}</dd></div>` +
     `<div><dt>Breakeven</dt><dd>${h(price(q.breakeven))}</dd></div>` +
+    (m.chanceAny == null ? "" : `<div><dt>Chance of any profit</dt><dd>${h(pct(m.chanceAny))} · at ${h(price(q.breakeven))}</dd></div>`) +
     `<div><dt>Chance it happens</dt><dd>${m.probability === null ? "—" : h(pct(m.probability))} · at ${h(price(m.target))}</dd></div>` +
     (q.belowMinimum ? `<div><dt>Size</dt><dd>Exchange minimum (${h(q.amount)} contracts), so the payout is ${h(money(q.maxProfit))}</dd></div>` : "") +
     `<div><dt>Expires</dt><dd>${h(m.dateLong)} · 08:00 UTC</dd></div>` +
@@ -289,15 +291,15 @@ export function portfolioHtml(sub: SubaccountInfo | null, netName: string, conne
 const when = (ms: number) => (ms > 0 ? new Date(ms).toISOString().slice(0, 16).replace("T", " ") + " UTC" : "—");
 const pnlCls = (v: number) => (v >= 0 ? "x-pnl-pos" : "x-pnl-neg");
 
-export function historyHtml(m: { connected: boolean; netName: string; subId: number | null; spreads: ClosedSpread[]; closedSingles: LegSummary[]; trades: TradeRow[]; orders: OrderRow[]; loading: boolean; error: string | null }): string {
+export function historyHtml(m: { connected: boolean; netName: string; subId: number | null; spreads: ClosedSpread[]; closedSingles: LegSummary[]; trades: TradeRow[]; orders: OrderRow[]; loading: boolean; error: string | null; note?: string | null }): string {
   if (!m.connected) return connectEmptyHtml("history", m.netName);
   if (m.subId === null) return `<div class="x-card"><h2>History</h2><p class="x-empty">No subaccount selected.</p></div>`;
   const total = m.spreads.reduce((s, x) => s + x.pnl, 0);
   const spreads = m.spreads.length
     ? `<table class="x-tbl" id="closedSpreads"><thead><tr><th>Spread</th><th>Size</th><th>Closed</th><th>Fees</th><th>P/L</th></tr></thead><tbody>${m.spreads
-        .map((s) => `<tr><td><span class="x-mono">${h(s.long.instrument)}</span><br><span class="x-mono">−${h(s.short.instrument)}</span></td><td class="n">${+s.size.toFixed(6)}</td><td>${h(when(s.closedAt))}</td><td class="n">${h(usd2(s.fees))}</td><td class="n ${pnlCls(s.pnl)}">${h(usd2(s.pnl))}</td></tr>`)
+        .map((s) => `<tr><td><span class="x-mono">${h(s.long.instrument)}</span><br><span class="x-mono">−${h(s.short.instrument)}</span></td><td class="n">${+s.size.toFixed(6)}</td><td>${h(when(s.closedAt))}${s.heldToEnd ? "<br><small>Held to the end</small>" : ""}</td><td class="n">${h(usd2(s.fees))}</td><td class="n ${pnlCls(s.pnl)}">${h(usd2(s.pnl))}</td></tr>`)
         .join("")}</tbody></table><p class="x-step" id="pnlTotal">Realised on closed spreads: <b class="${pnlCls(total)}">${h(usd2(total))}</b> (after fees)</p>`
-    : `<p class="x-empty">No closed spreads yet. Spreads held to expiry settle in cash and are not trades, so they do not show here.</p>`;
+    : `<p class="x-empty">No closed spreads yet.</p>`;
   const singles = m.closedSingles.length ? `<p class="x-step">Other closed legs: ${m.closedSingles.map((l) => `${h(l.instrument)} ${h(usd2(l.pnl))}`).join(" · ")}</p>` : "";
   const trades = m.trades.length
     ? `<table class="x-tbl" id="trades"><thead><tr><th>Time</th><th>Instrument</th><th>Side</th><th>Price</th><th>Fee</th></tr></thead><tbody>${m.trades
@@ -312,7 +314,7 @@ export function historyHtml(m: { connected: boolean; netName: string; subId: num
         .join("")}</tbody></table>`
     : `<p class="x-empty">No orders.</p>`;
   return (
-    `<div class="x-card"><h2>Closed spreads · #${m.subId} · ${h(m.netName)}</h2>${m.loading ? '<p class="x-step">Loading…</p>' : ""}${m.error ? `<p class="x-warn">${h(m.error)}</p>` : ""}${spreads}${singles}</div>` +
+    `<div class="x-card"><h2>Closed spreads · #${m.subId} · ${h(m.netName)}</h2>${m.loading ? '<p class="x-step">Loading…</p>' : ""}${m.error ? `<p class="x-warn">${h(m.error)}</p>` : ""}${spreads}${singles}${m.note ? `<p class="x-step" id="histNote">${h(m.note)}</p>` : ""}</div>` +
     `<div class="x-card"><h2>Trades</h2>${trades}</div><div class="x-card"><h2>Orders</h2>${orders}</div>`
   );
 }
@@ -329,7 +331,14 @@ export interface DepositSheetModel {
   walletUsdc: string | null;
   minDeposit: number;
   noAccount: boolean;
+  wallet: string;
 }
+
+/** Free test ETH. The first needs a Google account; the second makes the browser work for it, and needs no account. */
+const FAUCETS = [
+  ["Google’s faucet", "https://cloud.google.com/application/web3/faucet/ethereum/sepolia"],
+  ["the mining faucet", "https://sepolia-faucet.pk910.de/"],
+] as const;
 
 export function depositSheetHtml(m: DepositSheetModel): string {
   const title = m.mode === "new" ? (m.noAccount ? `Open your Derive ${m.netName.toLowerCase()} account` : `New ${m.asset} subaccount`) : `Deposit to #${m.subId}`;
@@ -343,6 +352,10 @@ export function depositSheetHtml(m: DepositSheetModel): string {
     `<label for="depAmt">Amount (USDC) · minimum $${m.minDeposit}</label><input id="depAmt" class="x-in" inputmode="decimal" autocomplete="off" placeholder="${m.mainnet ? "" : "1000"}">` +
     `<p class="x-step" id="depWallet">${m.walletUsdc === null ? "Reading your wallet…" : `In your wallet: ${h(m.walletUsdc)} USDC`}</p>` +
     `<div id="depPlan"></div>` +
+    (m.mainnet
+      ? ""
+      : `<details class="x-prac" id="practiceHelp" open><summary>Need practice money? It’s free</summary><ol><li>Get test ETH, which pays the test network’s fees: ${FAUCETS.map(([n, u]) => `<a href="${u}" target="_blank" rel="noopener">${n}</a>`).join(" or ")}. Paste this wallet’s address there: <span class="x-mono">${h(m.wallet)}</span></li>` +
+        `<li>Then get test USDC. <button type="button" class="x-edit x-small" id="mintBtn">Get 1,000 test USDC</button></li></ol><p class="x-step" id="mintStep" role="status"></p></details>`) +
     (m.mainnet ? `<div class="x-real" role="alert">Real money: this moves USDC from your wallet on Ethereum mainnet and costs gas. Type <b>REAL MONEY</b> to enable it.<input id="depReal" autocomplete="off" spellcheck="false" aria-label="Type REAL MONEY to confirm"></div>` : "") +
     `<div class="x-sheet__btns" style="margin:10px 0 8px"><button class="x-buy" type="button" id="depGo" disabled>Review deposit</button></div><p class="x-step" id="depStep" role="status"></p>`
   );
