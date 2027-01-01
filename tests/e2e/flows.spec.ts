@@ -85,6 +85,7 @@ test.describe("trading against the mock exchange", () => {
     await expect(page.locator("[data-plan]")).toContainText(/take the win at \+\$.*cut the loss at −\$/);
     await page.clock.runFor(65_000);
     await expect(page.locator("#alerts")).toBeEmpty(); // nothing reached, nothing said
+    await expect(page.locator("[data-sale]")).toContainText(/If you sell it now, you would be down about \$\d/);
     // move the loss line up to where the price already is
     const plan = await page.evaluate(() => {
       const l = JSON.parse(localStorage.getItem("peo.plans")!);

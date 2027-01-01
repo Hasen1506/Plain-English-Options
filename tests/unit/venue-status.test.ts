@@ -31,3 +31,14 @@ describe("take-profit and stop-loss", () => {
     expect(html([{ instrument: "HYPE-PERP", instrumentType: "perp", amount: 2.09, averagePrice: 71.7, markPrice: 71.9, unrealizedPnl: 0.4, cumulativeFunding: 0, pendingFunding: 0, liquidationPrice: null }])).not.toContain("looseTriggers");
   });
 });
+
+describe("an account that is being liquidated", () => {
+  it("says so, without a future liquidation price or money left (practice account, 2027-01-01)", () => {
+    const pos = { instrument: "ETH-PERP", instrumentType: "perp", amount: 0.359, averagePrice: 1609.97, markPrice: 1568.6, unrealizedPnl: -14.85, cumulativeFunding: -0.07, pendingFunding: 0, liquidationPrice: null };
+    const html = perpPositionsHtml({ sub: { id: 1, value: 22.43, maintenanceMargin: -5.73, underLiquidation: true, positions: [pos] } as never, triggers: [], tickers: {} });
+    expect(html).toContain("Derive is liquidating this account");
+    expect(html).toContain("$5.73 past the liquidation point");
+    expect(html).toContain(">now</td>");
+    expect(html).not.toContain("left before liquidation");
+  });
+});

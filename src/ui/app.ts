@@ -542,6 +542,7 @@ export function startApp(opts: AppOptions = {}) {
     if (over.length) savePlans(plans().filter((x) => !over.some((p) => samePlan(x, p))));
   }
   let planBusy = false;
+  const sale = new Map<string, number>(); // what selling each planned trade would bring, from the last check
   async function checkPlans() {
     if (W.st !== "on") return;
     dropClosed();
@@ -553,12 +554,14 @@ export function startApp(opts: AppOptions = {}) {
         const s = W.subs.find((x) => x.id === p.sub);
         if (!s) continue; // another wallet's trade
         const save = (next: Plan) => savePlans(plans().map((x) => (samePlan(x, p) ? next : x)));
-        if (p.hit || !held(p, s.positions)) continue;
+        if (!held(p, s.positions)) continue;
         const [l, sh] = (await Promise.all([p.long, p.short].map((n) => client.call("public/get_ticker", { instrument_name: n })))).map(parseTicker);
         if (g !== gen) return;
         if (!l || !sh || !((l.bid || l.mark) > 0)) continue;
         // what selling now would bring, fees included, not the exchange's in-between price
         const pnl = p.n * ((l.bid || l.mark) - (sh.ask || sh.mark)) - p.exitFee - p.paid;
+        sale.set(planId(p), pnl);
+        if (p.hit) continue; // each trade alerts only once
         const side = reached(p, pnl), key = `${p.sub}|${p.long}|${p.short}`;
         if (side && near.get(key) === side) save({ ...p, hit: { side, pnl, seen: false } });
         if (side) near.set(key, side);
@@ -569,6 +572,7 @@ export function startApp(opts: AppOptions = {}) {
     } finally {
       planBusy = false;
       renderAlerts();
+      if (view === "portfolio" && g === gen) renderPortfolio();
     }
   }
   function renderAlerts() {
@@ -633,7 +637,7 @@ export function startApp(opts: AppOptions = {}) {
       if (el.value === el.defaultValue && !focused) return [];
       return [{ id, value: el.value, focused, sel: [el.selectionStart, el.selectionEnd] as const }];
     });
-    swap(port, portfolioHtml(optionView, NETWORKS[net].name, W.st === "on", { mainnet: net === "mainnet", maxCost: settings.maxCost, leverageCap: settings.leverageCap, leverageMax: LEVERAGE_UI_MAX, hasPositions: !!s?.positions.length, plans: plans().filter((p) => p.net === net && p.sub === s?.id), advanced: futuresOn() }));
+    swap(port, portfolioHtml(optionView, NETWORKS[net].name, W.st === "on", { mainnet: net === "mainnet", maxCost: settings.maxCost, leverageCap: settings.leverageCap, leverageMax: LEVERAGE_UI_MAX, hasPositions: !!s?.positions.length, plans: plans().filter((p) => p.net === net && p.sub === s?.id), saleNow: (p) => sale.get(planId(p)), advanced: futuresOn() }));
     if (s && W.st === "on" && futuresOn()) port.querySelector(".x-card")!.insertAdjacentHTML("afterend", perpPositionsHtml({ sub: s, triggers: portTrigSub === s.id ? portTriggers : [], tickers: perps.data().tk }));
     const st = (t: string) => {
       portMsg = t; // survives the re-render that follows every refresh

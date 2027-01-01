@@ -170,7 +170,7 @@ export function perpPositionsHtml(m: PerpPortfolioModel): string {
   const level = usage === null ? "" : usage >= 0.8 ? "x-dn" : usage >= 0.5 ? "x-warn-t" : "x-up";
   const warn =
     m.sub.underLiquidation
-      ? `<p class="x-warn" id="marginWarn">This subaccount is being liquidated.</p>`
+      ? `<p class="x-warn" id="marginWarn">${h(m.venue ?? "Derive")} is liquidating this account: it is selling what you hold, because the loss got too big for the money in the account.</p>`
       : usage !== null && usage >= 0.5
         ? `<p class="x-warn" id="marginWarn">${usage >= 0.8 ? "Danger: " : ""}${Math.round(usage * 100)}% of your maintenance margin is used. At 100% ${h(m.venue ?? "Derive")} liquidates. Add collateral or reduce positions.</p>`
         : "";
@@ -185,7 +185,7 @@ export function perpPositionsHtml(m: PerpPortfolioModel): string {
       `<td class="n">${h(perpPrice(p.averagePrice))}<br><small>${h(perpPrice(mark))}</small></td>` +
       `<td class="n ${p.unrealizedPnl < 0 ? "x-dn" : "x-up"}">${h(usd2(p.unrealizedPnl))}</td>` +
       `<td class="n ${funding < 0 ? "x-dn" : ""}" title="settled ${h(usd2(p.cumulativeFunding))}, pending ${h(usd2(p.pendingFunding))}">${h(usd2(funding))}</td>` +
-      `<td class="n${near ? " x-dn" : ""}">${p.liquidationPrice === null ? "none" : `${h(perpPrice(p.liquidationPrice))}<br><small>${h(pctSigned(dist))}</small>`}</td>` +
+      `<td class="n${near ? " x-dn" : ""}">${m.sub.underLiquidation ? "now" : p.liquidationPrice === null ? "none" : `${h(perpPrice(p.liquidationPrice))}<br><small>${h(pctSigned(dist))}</small>`}</td>` +
       `<td class="x-acts"><button type="button" class="x-edit x-small" data-perp-close="${h(p.instrument)}">Close</button><button type="button" class="x-edit x-small" data-perp-half="${h(p.instrument)}">Close ½</button><button type="button" class="x-edit x-small" data-perp-flip="${h(p.instrument)}">Flip</button></td></tr>`
     );
   };
@@ -198,7 +198,7 @@ export function perpPositionsHtml(m: PerpPortfolioModel): string {
     : "";
   return (
     `<div class="x-card" id="perpPortfolio"><h2>${h(m.title ?? `Perpetuals · #${m.sub.id}`)}</h2>` +
-    (usage !== null ? `<p class="x-step" id="marginUsage">Margin used: <b class="${level}">${Math.round(usage * 100)}%</b> of maintenance · ${h(usd2(m.sub.maintenanceMargin))} left before liquidation</p>` : "") +
+    (usage !== null ? `<p class="x-step" id="marginUsage">Margin used: <b class="${level}">${Math.round(usage * 100)}%</b> of maintenance · ${m.sub.maintenanceMargin < 0 ? `${h(usd2(-m.sub.maintenanceMargin))} past the liquidation point` : `${h(usd2(m.sub.maintenanceMargin))} left before liquidation`}</p>` : "") +
     warn +
     (perps.length
       ? `<table class="x-tbl" id="perpPositions"><thead><tr><th>Position</th><th>Entry / mark</th><th>Unrealised</th><th>Funding</th><th>Liquidation</th><th></th></tr></thead><tbody>${perps.map(row).join("")}</tbody></table>`
