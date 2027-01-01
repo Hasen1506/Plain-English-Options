@@ -133,7 +133,7 @@ interface Trouble {
 }
 
 /** Names a newcomer may have heard. */
-const COINS: Record<string, string> = { ETH: "Ethereum", BTC: "Bitcoin", SOL: "Solana", HYPE: "Hyperliquid", ADA: "Cardano" };
+const COINS: Record<string, string> = { ETH: "Ethereum", BTC: "Bitcoin", SOL: "Solana", HYPE: "Hyperliquid", ADA: "Cardano", LIT: "Lighter", CC: "Canton" };
 
 const FIND: Key[] = ["coin", "dir", "when", "far", "risk"];
 const CHECK: Key[] = ["idx", "now", "dir", "strike", "price", "lots"];
@@ -361,7 +361,7 @@ export function createShell(o: ShellOptions) {
       lose: inr(c.maxLoss),
       second: inr(c.roundTrip),
       secondLabel: "Costs to buy and sell",
-      be: d * (call ? 1 : -1) > 0 ? `That is ${Math.abs(d).toFixed(1)}% ${call ? "higher" : "lower"} than now` : "It is already past that",
+      be: d * (call ? 1 : -1) > 0 ? `${lvl(be)} is ${Math.abs(d).toFixed(1)}% ${call ? "higher" : "lower"} than now` : `It is already past ${lvl(be)}`,
       zones: [
         { tone: "good", where: `Ends ${past} ${lvl(be)}`, what: "You make money" },
         { tone: "mid", where: `Ends between ${lvl(Math.min(K, be))} and ${lvl(Math.max(K, be))}`, what: "You lose part of it" },
@@ -679,12 +679,12 @@ export function createShell(o: ShellOptions) {
     else if (!allAtOnce() && /^(mode|pick|next|back|again|anyway)$/.test(what)) arrive();
   }
   /** Keyboard and screen reader users land on the new question, not at the top of the page. */
-  function arrive() {
+  function arrive(top = true) {
     const el = o.root.querySelector<HTMLElement>(".s-ask h2, .s-h1--res, .s-result h2, .s-stop");
     if (!el) return;
     el.tabIndex = -1;
     el.focus({ preventScroll: true });
-    if (look === "questions") window.scrollTo(0, 0);
+    if (top && look === "questions") window.scrollTo(0, 0);
   }
 
   // ---------- Back and refresh ----------
@@ -775,6 +775,7 @@ export function createShell(o: ShellOptions) {
     o.root.dataset.look = look;
     document.body.dataset.look = look;
     document.body.dataset.tone = String(tone);
+    const heading = document.activeElement?.matches('[tabindex="-1"]') && o.root.contains(document.activeElement);
     patch(
       o.root,
       `<div class="s-page s-page--${mode || "home"}">${body}</div><div class="s-change">${btn("looks", "", "Change the look", "s-link", ` aria-expanded="${looksOpen}"`)}` +
@@ -782,6 +783,8 @@ export function createShell(o: ShellOptions) {
         (o.advanced && mode === "" ? `<label class="s-adv"><input type="checkbox" data-adv${o.advanced.on() ? " checked" : ""}><span><b>Show futures (advanced)</b> You can lose money much faster there. Leave this off while you learn.</span></label>` : "") +
         `</div>`,
     );
+    // prices arriving can put a new line above the heading, which then is another element
+    if (heading && document.activeElement === document.body) arrive(false);
   }
 
   return {

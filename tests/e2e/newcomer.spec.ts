@@ -11,6 +11,7 @@ test("the phone's Back button goes back one step, and a reload keeps the answers
   await page.locator("#start [data-v=find]").click();
   await ready(page);
   await expect(page.locator(".s-live [data-do=net]")).toHaveCount(0); // no switches before there is an answer
+  await expect(q(page, "coin").locator("h2")).toBeFocused();
   await q(page, "coin").locator(".s-opt", { hasText: "Ethereum" }).click();
   await expect(q(page, "dir").locator("h2")).toBeFocused();
   await q(page, "dir").locator(".s-opt", { hasText: "Up" }).click();

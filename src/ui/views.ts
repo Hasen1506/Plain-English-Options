@@ -100,13 +100,13 @@ export function reviewHtml(m: ReviewModel): string {
   const left =
     `<div class="x-card x-pos-card"><div class="x-card__top"><span>Your trade${m.mainnet ? "" : " · practice money"}</span><button type="button" class="x-edit" id="edit">Change</button></div>` +
     `<p class="x-rh">Make <mark class="x-m-amt">${h(money(q.maxProfit))}</mark> if ${h(m.asset)} ends ${up ? "above" : "below"} <mark class="x-m-tgt">${h(price(q.legs.K2))}</mark> on <mark class="x-m-date">${h(m.dateLong)}</mark></p>` +
-    `<p class="x-rh x-rh--risk">Lose ${h(money(q.maxLoss))} if it ends ${up ? "below" : "above"} ${h(price(q.legs.K1))}.${loseChance}</p>` +
+    `<p class="x-rh x-rh--risk">Lose up to ${h(money(q.worstLoss))} if it ends ${up ? "below" : "above"} ${h(price(q.legs.K1))}.${loseChance}</p>` +
     `<p class="x-chcap">What you make or lose at each ${h(m.asset)} price on that day. Tap a bar.</p><div class="x-chart" id="chart">${ch.svg}<span class="x-tip" id="tip" role="status" hidden></span></div>` +
     axisHtml(q, ch.from, ch.to) +
     `</div>`;
   const rows =
     `<div><dt>You pay now, fees included</dt><dd>${h(usd2(q.maxLoss))}</dd></div>` +
-    `<div><dt>Most you can lose</dt><dd class="x-dn">${h(usd2(q.maxLoss))}</dd></div>` +
+    `<div><dt>Most you can lose, if the price moves while you confirm</dt><dd class="x-dn">${h(usd2(q.worstLoss))}</dd></div>` +
     `<div><dt>Most you can make</dt><dd class="x-up">${h(usd2(q.maxProfit))}</dd></div>` +
     (m.chanceAny == null ? "" : `<div><dt>Chance of any profit</dt><dd>${h(pct(m.chanceAny))}</dd></div>`) +
     (m.probability === null ? "" : `<div><dt>Chance of making the most</dt><dd>${h(pct(m.probability))}</dd></div>`) +
@@ -136,7 +136,7 @@ export function reviewHtml(m: ReviewModel): string {
     (m.mainnet
       ? `<div class="x-real" role="alert">This is real money. Type <b>REAL MONEY</b> to go on.<input id="realIn" autocomplete="off" spellcheck="false" aria-label="Type REAL MONEY to confirm"></div>`
       : "") +
-    `<label class="x-agree"><input type="checkbox" id="agree"><span>I understand I can lose everything I pay, up to ${h(usd2(q.worstLoss))}. ${m.mainnet ? "This is real money." : "This is practice money."}</span></label>` +
+    `<label class="x-agree"><input type="checkbox" id="agree"><span>I understand I can lose everything I pay: up to ${h(usd2(q.worstLoss))}. ${m.mainnet ? "This is real money." : "This is practice money."}</span></label>` +
     `<button type="button" class="x-buy x-confirm" id="confirm" disabled>Tick the box to continue</button><p class="x-step" id="step" role="status"></p>` +
     `</div></div>`
   );

@@ -112,7 +112,7 @@ test.describe("trading against the mock exchange", () => {
     await expect(page.locator("#bal")).toHaveText("$5.00");
     await toReview(page);
     await page.locator("#agree").check();
-    await expect(page.locator("#confirm")).toHaveText("Not enough money in your account");
+    await expect(page.locator("#confirm")).toHaveText("Not enough money. Add some");
     await page.locator("#confirm").click();
     await expect(page.locator("#sheetBody h2")).toHaveText("Add practice money");
     await page.locator("#sheetClose").click();

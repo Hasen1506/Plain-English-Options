@@ -386,3 +386,6 @@ details.x-card.x-ctr { border-top: 0; }
 .x-pos__acts .x-edit, .x-prac .x-edit, .x-done .x-edit { min-height: 44px; }
 .x-prac summary { min-height: 44px; }
 .x-sheet:focus { outline: none; }
+#contracts .x-edit { min-height: 44px; }
+#doneTap { margin-top: 24px; }
+#doneTap .x-step { margin: 0 0 12px; }

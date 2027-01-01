@@ -22,7 +22,7 @@ function children(a: Node, b: Node) {
 const key = (n: Node) => (n as Element).id ?? "";
 
 function element(a: Element, b: Element) {
-  for (const { name } of [...a.attributes]) if (!b.hasAttribute(name) && name !== "open") a.removeAttribute(name);
+  for (const { name } of [...a.attributes]) if (!b.hasAttribute(name) && name !== "open" && !(name === "tabindex" && a === document.activeElement)) a.removeAttribute(name);
   for (const { name, value } of [...b.attributes]) if (a.getAttribute(name) !== value) a.setAttribute(name, value);
   if (a instanceof window.HTMLInputElement) {
     // never rewrite the field being typed in

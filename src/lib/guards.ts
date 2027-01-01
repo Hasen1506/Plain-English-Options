@@ -35,7 +35,7 @@ export function confirmState(i: ConfirmInput): ConfirmState {
   if (q.priced !== "book") return no("mark-only", "Nobody is selling this right now");
   if (!i.connected) return no("wallet", "Connect your wallet");
   if (i.assetRU === null || i.subaccountRU === null || i.subaccountRU !== i.assetRU) return no("wrong-universe", "Add money to trade this coin");
-  if (i.balance === null || !(i.balance >= q.worstLoss)) return no("balance", "Not enough money in your account");
+  if (i.balance === null || !(i.balance >= q.worstLoss)) return no("balance", "Not enough money. Add some");
   if (!q.depthOk) return no("depth", "Not enough for sale. Choose a smaller amount");
   if (i.network === "mainnet" && i.maxCost != null && i.maxCost > 0 && q.worstLoss > i.maxCost) return no("cap", `Above your ${money(i.maxCost)} limit per trade`);
   if (!i.agreed) return no("agree", "Tick the box to continue");

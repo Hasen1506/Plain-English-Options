@@ -10,7 +10,7 @@ test.describe("review", () => {
     const left = page.locator("#review .x-pos-card");
     await expect(left).toContainText("Your trade");
     await expect(left.locator(".x-rh mark")).toHaveCount(3);
-    await expect(left.locator(".x-rh--risk")).toHaveText(/^Lose \$[\d.,]+ if it ends below .* \d+% chance you lose money\.$/);
+    await expect(left.locator(".x-rh--risk")).toHaveText(/^Lose up to \$[\d.,]+ if it ends below .* \d+% chance you lose money\.$/);
     await expect(left.locator(".x-axis span")).toHaveCount(4);
     // hover a bar (desktop) shows the tooltip
     await page.locator("#chart rect").nth(12).hover();
@@ -25,6 +25,9 @@ test.describe("review", () => {
     // on the right: what it costs first; a refresh must not close what the user opened
     const rows = page.locator("#review .x-det-card .x-rows > div");
     await expect(rows.first()).toContainText("You pay now");
+    // one worst case everywhere: the headline, the list and the box to tick
+    const worst = (await rows.nth(1).locator("dd").textContent())!;
+    await expect(page.locator(".x-agree")).toContainText(`up to ${worst}.`);
     await expect(page.locator("#contracts")).toContainText("0x");
     await page.clock.runFor(21_000);
     await expect(page.locator("#contracts")).toHaveAttribute("open", "");
