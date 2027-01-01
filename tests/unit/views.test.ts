@@ -62,6 +62,12 @@ describe("views", () => {
     expect(h).toContain("historyEmpty");
     expect(h).toContain("Derive mainnet");
   });
+  it("history: halves that were sold back count in the total too", () => {
+    const leg = (instrument: string, pnl: number) => ({ instrument, bought: 1, sold: 1, net: 0, cash: 0, fees: 0, pnl, firstSide: "buy" as const, openedAt: 1, closedAt: 2 });
+    const long = leg("ETH-20270129-1600-C", -5), short = leg("ETH-20270129-1700-C", -4.74);
+    const h = historyHtml({ connected: true, netName: "Testnet", subId: 1, spreads: [{ long, short, size: 1, pnl: -9.74, fees: 2.22, openedAt: 1, closedAt: 2, heldToEnd: false }], closedSingles: [leg("ETH-20270103-1575-P", -12.87)], trades: [], orders: [], loading: false, error: null });
+    expect(h).toContain('<b id="pnlAll">−$22.61</b>');
+  });
   it("review: wallet row, collapsible contracts, axis under the strikes, countdown ring", () => {
     const L = mkInst({ strike: 2500, type: "C" }), S = mkInst({ strike: 3000, type: "C" });
     const r = quoteSpread({ dir: "up", long: { instrument: L, ticker: mkTicker({ ask: 233.7 }), side: "buy" }, short: { instrument: S, ticker: mkTicker({ bid: 58.3 }), side: "sell" }, K1: 2500, K2: 3000, width: 500 }, 1000);

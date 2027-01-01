@@ -322,7 +322,7 @@ export function historyHtml(m: { connected: boolean; netName: string; subId: num
         .map((s) => `<tr><td><span class="x-mono">${h(s.long.instrument)}</span><br><span class="x-mono">−${h(s.short.instrument)}</span></td><td class="n">${+s.size.toFixed(6)}</td><td>${h(when(s.closedAt))}${s.heldToEnd ? "<br><small>Held to the end</small>" : ""}</td><td class="n">${h(usd2(s.fees))}</td><td class="n ${pnlCls(s.pnl)}">${h(usd2(s.pnl))}</td></tr>`)
         .join("")}</tbody></table><p class="x-step" id="pnlTotal">Realised on closed spreads: <b class="${pnlCls(total)}">${h(usd2(total))}</b> (after fees)</p>`
     : `<p class="x-empty">No closed spreads yet.</p>`;
-  const singles = m.closedSingles.length ? `<p class="x-step">Other closed legs: ${m.closedSingles.map((l) => `${h(l.instrument)} ${h(usd2(l.pnl))}`).join(" · ")}</p>` : "";
+  const singles = m.closedSingles.length ? `<p class="x-step">Other closed legs: ${m.closedSingles.map((l) => `${h(l.instrument)} ${h(usd2(l.pnl))}`).join(" · ")}. Everything closed together: <b id="pnlAll">${h(usd2(total + m.closedSingles.reduce((s, l) => s + l.pnl, 0)))}</b></p>` : "";
   const trades = m.trades.length
     ? `<table class="x-tbl" id="trades"><thead><tr><th>Time</th><th>Instrument</th><th>Side</th><th>Price</th><th>Fee</th></tr></thead><tbody>${m.trades
         .slice(0, 50)
