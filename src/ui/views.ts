@@ -123,7 +123,7 @@ export function reviewHtml(m: ReviewModel): string {
     `<div><dt>Price before fees</dt><dd>${h(usd2(q.cost))}</dd></div>` +
     `<div><dt>Derive’s fees</dt><dd>${h(usd2(q.fees))}</dd></div>` +
     `<div><dt>You get your money back at</dt><dd>${h(price(q.breakeven))}</dd></div>` +
-    `<div><dt>If prices move while you confirm</dt><dd>Never more than ${h(usd2(q.worstLoss))} (${slip}% worse), or nothing is bought</dd></div>` +
+    `<div><dt>If prices move while you confirm</dt><dd>The whole trade never costs more than ${h(usd2(q.worstLoss))} (${slip}% worse), or nothing is bought</dd></div>` +
     (m.connected ? `<div><dt>Approved by</dt><dd id="signedBy">${m.oneTap ? "One-tap key (your wallet won’t ask)" : "Your wallet (it asks 3 times)"}</dd></div>` : "") +
     (m.preTrade?.valid ? `<div><dt>Derive’s check</dt><dd class="x-ok">Passed</dd></div>` : "") +
     `<div><dt>How it is sent</dt><dd>As two orders, one after the other. Derive’s margin rules apply.</dd></div>`;
