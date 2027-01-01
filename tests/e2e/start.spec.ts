@@ -165,3 +165,28 @@ test("Deribit and Delta India show prices only, and practice goes back to Derive
   await expect(page.locator("[data-do=net][data-v=practice]")).toHaveAttribute("aria-pressed", "true");
   expect(sent.filter((m) => /private|POST|order/i.test(m))).toEqual([]);
 });
+
+test("without the code, the app shows no prices and connects to nothing @mobile", async ({ page }) => {
+  const out: string[] = [];
+  page.on("websocket", (w) => out.push(w.url()));
+  page.on("request", (r) => {
+    if (!/^http:\/\/127\.0\.0\.1:4174\//.test(r.url()) && !/fonts\.(googleapis|gstatic)/.test(r.url())) out.push(r.url());
+  });
+  await page.route(/fonts\.(googleapis|gstatic)\.com/, (r) => r.abort());
+  await page.goto("/#code=wrong");
+  await expect(page.locator("#lockNo")).toBeVisible();
+  await expect(page.locator("#app")).toBeHidden();
+  await expect(page.locator(".x-dock")).toBeHidden();
+  await shot(page, "lock");
+  await page.locator("#lockIn").fill("nope");
+  await page.locator("#lockIn").press("Enter");
+  await expect(page.locator("#app")).toBeHidden();
+  expect(out).toEqual([]);
+  await page.locator("#lockIn").fill("TEST-code ");
+  await page.locator("#lockIn").press("Enter");
+  await expect(page.locator("#start [data-v=find]")).toBeVisible();
+  // remembered on this device
+  await page.reload();
+  await expect(page.locator("#start [data-v=find]")).toBeVisible();
+  await expect(page.locator("#lock")).toHaveCount(0);
+});

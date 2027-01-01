@@ -1,6 +1,10 @@
 /* The start screen in four looks. Everything is scoped to .s; the page colour sits on
    body[data-look], which is only set while the start screen is showing. */
 body[data-look] { margin: 0; }
+.is-locked #app, .is-locked .x-dock { display: none; }
+.s[hidden] { display: none; }
+#lock { padding: 48px 20px; }
+#lock a { align-self: start; display: flex; align-items: center; }
 html body[data-look="sentence"] { background: #EFEDE8; }
 html body[data-look="ladder"] { background: #12171D; }
 html body[data-look="bill"] { background: #0E6E6B; }
