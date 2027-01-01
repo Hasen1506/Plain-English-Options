@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import fc from "fast-check";
 import { chainArb, mkInst, mkTicker, NOW } from "./gen.ts";
-import { maxFeePerUnit, protectiveLimit, quoteSpread, selectSpread, sizeContracts, tradable } from "../../src/lib/spread.ts";
+import { maxFeePerUnit, protectiveLimit, quoteForRisk, quoteSpread, selectSpread, sizeContracts, tradable } from "../../src/lib/spread.ts";
 import { isAligned, toE18 } from "../../src/lib/units.ts";
 import { profitAt, spreadValue } from "../../src/lib/payoff.ts";
 
@@ -108,6 +108,13 @@ describe("spread quote (property)", () => {
     expect(quoteSpread(legs(234, 58), 1000).ok && quoteSpread(legs(234, 58), 1000)).toMatchObject({ quote: { priced: "book" } });
     const noEdge = quoteSpread(legs(600, 10), 1000);
     expect(noEdge).toEqual({ ok: false, reason: "no-edge" });
+  });
+  it("does not count on a buyer whose bid is under the exchange's price band", () => {
+    // ETH-20270103-1525-P on the practice network, 2027-01-01: bid 0.1, band from 0.3, so the sale was rejected
+    const L = mkInst({ strike: 1575, type: "P", name: "ETH-20270103-1575-P" }), S = mkInst({ strike: 1525, type: "P", name: "ETH-20270103-1525-P" });
+    const legs = (bid: number) => ({ dir: "down" as const, K1: 1575, K2: 1525, width: 50, long: { instrument: L, ticker: mkTicker({ ask: 9.3, mark: 8 }), side: "buy" as const }, short: { instrument: S, ticker: mkTicker({ bid, mark: 2.1, minPrice: 0.3 }), side: "sell" as const } });
+    expect(quoteForRisk(legs(0.1), 100)).toMatchObject({ ok: false, reason: "no-book" });
+    expect(quoteForRisk(legs(0.9), 100)).toMatchObject({ ok: true });
   });
 
   it("reproduces the first real testnet trade (ETH 2600/2700 Oct-16, size 1)", () => {

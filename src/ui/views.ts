@@ -99,7 +99,7 @@ export function reviewHtml(m: ReviewModel): string {
       : "";
   const pre = m.preTrade
     ? m.preTrade.valid
-      ? `<div><dt>Exchange check</dt><dd class="x-ok">Passes margin${m.preTrade.estFee !== null ? " · fee ≈ " + h(usd2(m.preTrade.estFee)) : ""}</dd></div>`
+      ? `<div><dt>Exchange check</dt><dd class="x-ok">Passes margin</dd></div>`
       : `<div><dt>Exchange check</dt><dd class="x-dn">${h(m.preTrade.reason || "Would be rejected")}</dd></div>`
     : "";
   const short = m.balance !== null && m.balance < q.worstLoss;
@@ -178,21 +178,43 @@ export function resultHtml(r: SpreadResult, netName: string): string {
   );
 }
 
-/** Group positions into spreads (same expiry/type, one long one short, equal size). */
-export function pairSpreads(pos: Position[]): { pairs: [Position, Position][]; singles: Position[] } {
+const part = (p: Position, n: number): Position => {
+  const k = n / Math.abs(p.amount);
+  return k >= 1 - 1e-9 ? p : { ...p, amount: p.amount * k, unrealizedPnl: p.unrealizedPnl * k };
+};
+const family = (p: Position) => p.instrument.replace(/-[\d_.]+-([CP])$/, "-$1");
+
+/**
+ * Group positions into spreads: same expiry and type, one bought, one sold. Two trades can share
+ * a contract, and the account then shows one combined amount, so a position may be split:
+ * first the way the plans say, then equal sizes, then whatever still matches.
+ */
+export function pairSpreads(pos: Position[], plans: Pick<Plan, "long" | "short" | "n">[] = []): { pairs: [Position, Position][]; singles: Position[] } {
   const left = [...pos];
   const pairs: [Position, Position][] = [];
-  for (let i = 0; i < left.length; i++) {
-    const a = left[i]!;
-    const pre = a.instrument.replace(/-[\d_.]+-([CP])$/, "-$1");
-    const j = left.findIndex((b, k) => k !== i && b.instrument.replace(/-[\d_.]+-([CP])$/, "-$1") === pre && Math.abs(b.amount + a.amount) < 1e-9 && a.amount > 0);
-    if (a.amount > 0 && j >= 0) {
-      pairs.push([a, left[j]!]);
-      left.splice(Math.max(i, j), 1);
-      left.splice(Math.min(i, j), 1);
-      i = -1;
+  const take = (a: Position, b: Position, n: number) => {
+    pairs.push([part(a, n), part(b, n)]);
+    for (const p of [a, b]) {
+      const i = left.indexOf(p), rest = Math.abs(p.amount) - n;
+      if (rest > 1e-9) left[i] = part(p, rest);
+      else left.splice(i, 1);
     }
+  };
+  for (const p of plans) {
+    const a = left.find((x) => x.instrument === p.long && x.amount > 0), b = left.find((x) => x.instrument === p.short && x.amount < 0);
+    if (a && b) take(a, b, Math.min(p.n, a.amount, -b.amount));
   }
+  for (const same of [true, false])
+    for (let found = true; found; ) {
+      found = false;
+      for (const a of left) {
+        const b = a.amount > 0 ? left.find((x) => x.amount < 0 && family(x) === family(a) && (!same || Math.abs(x.amount + a.amount) < 1e-9)) : undefined;
+        if (!b) continue;
+        take(a, b, Math.min(a.amount, -b.amount));
+        found = true;
+        break;
+      }
+    }
   return { pairs, singles: left };
 }
 
@@ -221,7 +243,7 @@ export function describeOption(name: string): { asset: string; date: string; str
 const limits = (a: Position, b: Position, da: ReturnType<typeof describeOption>, db: ReturnType<typeof describeOption>): string => {
   if (!da || !db) return "";
   const paid = a.amount * (a.averagePrice - b.averagePrice), most = a.amount * Math.abs(da.strike - db.strike) - paid;
-  return paid > 0 && most > 0 ? `<p class="x-step">Before fees, this can lose at most ${h(usd2(paid))} and make at most ${h(usd2(most))}. It ends ${h(da.date)}, 08:00 UTC.</p>` : "";
+  return paid > 0 && most > 0 ? `<p class="x-step">With the fees to open, this can lose at most ${h(usd2(paid))} and make at most ${h(usd2(most))}. It ends ${h(da.date)}, 08:00 UTC.</p>` : "";
 };
 
 /** What the user planned, on the position's own card. */
@@ -249,20 +271,20 @@ export function alertHtml(hits: Plan[], unchecked: number): string {
 export function portfolioHtml(sub: SubaccountInfo | null, netName: string, connected: boolean, o: { mainnet?: boolean; maxCost?: number | null; leverageCap?: number; leverageMax?: number; hasPositions?: boolean; plans?: Plan[] } = {}): string {
   if (!connected) return connectEmptyHtml("portfolio", netName);
   if (!sub) return `<div class="x-card"><h2>Portfolio</h2><p class="x-empty">No subaccount selected.</p></div>`;
-  const { pairs, singles } = pairSpreads(sub.positions);
+  const { pairs, singles } = pairSpreads(sub.positions, o.plans);
   const pnlB = (v: number) => `<b class="${v < 0 ? "x-dn" : "x-up"}">${h(v < 0 ? usd2(v) : "+" + usd2(v))}</b>`;
   const leg = (p: Position) =>
-    `<div class="x-leg" data-leg><span><span class="x-mono">${h(p.instrument)}</span><small>${p.amount > 0 ? "Long" : "Short"} ${Math.abs(p.amount)} · avg ${h(usd2(p.averagePrice))} · mark ${h(usd2(p.markPrice))}</small></span>${pnlB(p.unrealizedPnl)}</div>`;
+    `<div class="x-leg" data-leg><span><span class="x-mono">${h(p.instrument)}</span><small>${p.amount > 0 ? "Long" : "Short"} ${+Math.abs(p.amount).toFixed(6)} · avg ${h(usd2(p.averagePrice))} · mark ${h(usd2(p.markPrice))}</small></span>${pnlB(p.unrealizedPnl)}</div>`;
   const spreadCard = ([a, b]: [Position, Position]) => {
     const da = describeOption(a.instrument), db = describeOption(b.instrument);
     const name = da && db ? `${h(da.asset)} ${da.type === "C" ? "call" : "put"} spread · ${h(price(da.strike))} → ${h(price(db.strike))}` : "Spread";
     const pl = a.unrealizedPnl + b.unrealizedPnl;
-    return `<article class="x-pos"><header><span><b>${name}</b><small>${da ? "Expires " + h(da.date) : ""} · ${Math.abs(a.amount)} per leg</small></span>${pnlB(pl)}</header>${leg(a)}${leg(b)}${limits(a, b, da, db)}${planLine(o.plans?.find((p) => p.long === a.instrument && p.short === b.instrument))}<div class="x-pos__acts"><button type="button" class="x-edit x-small" data-close-spread="${h(a.instrument)}|${h(b.instrument)}">Close spread</button></div></article>`;
+    return `<article class="x-pos"><header><span><b>${name}</b><small>${da ? "Expires " + h(da.date) : ""} · ${+a.amount.toFixed(6)} per leg</small></span>${pnlB(pl)}</header>${leg(a)}${leg(b)}${limits(a, b, da, db)}${planLine(o.plans?.find((p) => p.long === a.instrument && p.short === b.instrument))}<div class="x-pos__acts"><button type="button" class="x-edit x-small" data-close-spread="${h(a.instrument)}|${h(b.instrument)}" data-n="${a.amount}">Close spread</button></div></article>`;
   };
   const singleCard = (p: Position) => {
     const d = describeOption(p.instrument);
     const name = d ? `${h(d.asset)} ${h(price(d.strike))} ${d.type === "C" ? "call" : "put"}` : h(p.instrument);
-    return `<article class="x-pos"><header><span><b>${name}</b><small>${d ? "Expires " + h(d.date) : ""}</small></span>${pnlB(p.unrealizedPnl)}</header>${leg(p)}<div class="x-pos__acts"><button type="button" class="x-edit x-small" data-close="${h(p.instrument)}">Close</button></div></article>`;
+    return `<article class="x-pos"><header><span><b>${name}</b><small>${d ? "Expires " + h(d.date) : ""}</small></span>${pnlB(p.unrealizedPnl)}</header>${leg(p)}<div class="x-pos__acts"><button type="button" class="x-edit x-small" data-close="${h(p.instrument)}" data-n="${Math.abs(p.amount)}">Close</button></div></article>`;
   };
   const rows = pairs.map(spreadCard).join("") + singles.map(singleCard).join("");
   const orders = sub.openOrders.length

@@ -13,6 +13,20 @@ describe("views", () => {
     expect(r.pairs.map(([a, b]) => [a.instrument, b.instrument])).toEqual([["ETH-20261016-2600-C", "ETH-20261016-2700-C"]]);
     expect(r.singles.map((p) => p.instrument)).toEqual(["BTC-20261016-90000-P"]);
   });
+  it("two trades that share a contract stay two spreads, as the plans say, and nothing is lost", () => {
+    const [L, A, B] = ["ETH-20270104-1600-C", "ETH-20270104-1650-C", "ETH-20270104-1700-C"];
+    const all = [{ ...pos(L, 3.21), unrealizedPnl: -3.21 }, pos(A, -1.83), pos(B, -1.38)];
+    for (const plans of [[], [{ long: L, short: B, n: 1.38 }, { long: L, short: A, n: 1.83 }]]) {
+      const r = pairSpreads(all, plans);
+      expect(r.singles).toEqual([]);
+      expect(new Map(r.pairs.map(([a, b]) => [b.instrument, +a.amount.toFixed(9)]))).toEqual(new Map([[A, 1.83], [B, 1.38]]));
+      expect(r.pairs.reduce((s, [a]) => s + a.unrealizedPnl, 0)).toBeCloseTo(-3.21, 9);
+    }
+    // bought more than was sold: the rest stands alone
+    const extra = pairSpreads([pos(L, 2), pos(A, -0.5)]);
+    expect(extra.pairs.map(([a, b]) => [a.amount, b.amount])).toEqual([[0.5, -0.5]]);
+    expect(extra.singles.map((p) => p.amount)).toEqual([1.5]);
+  });
   it("escapes everything that comes from the network", () => {
     const html = portfolioHtml({ id: 1, riskUniverse: 1, managerId: 1, value: 1, ...M, initialMargin: 0, positions: [pos('<img src=x onerror="1">', 1)], openOrders: [] }, "Testnet", true);
     expect(html).not.toContain("<img");

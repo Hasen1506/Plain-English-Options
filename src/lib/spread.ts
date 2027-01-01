@@ -101,7 +101,9 @@ export function takerFee(inst: Instrument, index: number, price: number, n: numb
 function legPrice(leg: Leg): { px: number; mark: boolean } {
   const t = leg.ticker;
   const book = leg.side === "buy" ? t.ask : t.bid;
-  if (book > 0) return { px: book, mark: false };
+  // an offer outside the exchange's own price band can't be traded against: the order is rejected
+  const reachable = leg.side === "buy" ? t.maxPrice === null || book <= t.maxPrice : t.minPrice === null || book >= t.minPrice;
+  if (book > 0 && reachable) return { px: book, mark: false };
   return { px: t.mark, mark: true };
 }
 
