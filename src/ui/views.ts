@@ -136,8 +136,8 @@ export function reviewHtml(m: ReviewModel): string {
     (m.mainnet
       ? `<div class="x-real" role="alert">This is real money. Type <b>REAL MONEY</b> to go on.<input id="realIn" autocomplete="off" spellcheck="false" aria-label="Type REAL MONEY to confirm"></div>`
       : "") +
-    `<p class="x-step" id="halfNote">The exchange handles this as two orders. Sometimes only the first goes through. The app then tries to sell it back at once, which costs extra. If nobody buys it, you own one option that cost about ${h(usd2(Number(q.longPrice) * Number(q.amount)))}, and you could lose all of that.</p>` +
-    `<label class="x-agree"><input type="checkbox" id="agree"><span>I understand I can lose everything I pay: up to ${h(usd2(q.worstLoss))}. ${m.mainnet ? "This is real money." : "This is practice money."}</span></label>` +
+    `<p class="x-warn" id="halfNote">This is sent as two orders, and sometimes only the first goes through. The app then tries to sell it back, which costs extra. If nobody buys it, you could lose up to <b>${h(usd2(q.halfLoss))}</b> instead of ${h(usd2(q.worstLoss))}.</p>` +
+    `<label class="x-agree"><input type="checkbox" id="agree"><span>I understand I can lose up to ${h(usd2(q.worstLoss))}, or up to ${h(usd2(q.halfLoss))} if only the first order goes through. ${m.mainnet ? "This is real money." : "This is practice money."}</span></label>` +
     `<button type="button" class="x-buy x-confirm" id="confirm" disabled>Tick the box to continue</button><p class="x-step" id="step" role="status"></p>` +
     `</div></div>`
   );

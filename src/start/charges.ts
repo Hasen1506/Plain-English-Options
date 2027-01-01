@@ -65,7 +65,7 @@ export function readTip(raw: string): Tip {
   const no = (note: string): Tip => ({ ok: false, note });
   if (!raw.trim()) return no("Paste a tip first, or fill in the numbers yourself.");
   if (/\beth\b|ether|\bbtc\b|bitcoin/.test(t)) return no("This only covers Nifty and Bank Nifty options, because crypto costs work differently.");
-  if (/sensex|bankex|(fin|financial|midcp|mid\s*cap|small\s*cap|next|auto|pharma|metal|realty|energy|infra|psu|fmcg|media|it)\s*(select\s*)?nifty/.test(t)) return no("This only covers Nifty 50 and Bank Nifty so far.");
+  if (/sensex|bankex|\b(fin|financial|midcp|mid\s*cap|small\s*cap|next|auto|pharma|metal|realty|energy|infra|psu|fmcg|media|it)\s*(select\s*)?nifty/.test(t)) return no("This only covers Nifty 50 and Bank Nifty so far.");
   const m = t.match(/(\d+(?:\.\d+)?)\s*(ce|pe|calls?|puts?)\b/);
   if (!m) return no("I could not find a strike with CE or PE in that. Fill in the numbers yourself.");
   const lead = t.slice(0, m.index), sells = /\b(sell|selling|sold|short|write)\b/, exits = /\b(exit|close|square|book|avoid)\b/, buys = /\b(buy|buying|long)\b/;

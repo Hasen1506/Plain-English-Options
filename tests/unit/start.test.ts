@@ -36,9 +36,13 @@ describe("check my trade", () => {
     expect(readTip("BANKNIFTY 58,500 PE buy at 320.5 tgt 400, 2 lots")).toMatchObject({ ok: true, index: "bank", call: false, strike: 58500, price: 320.5 });
     expect(readTip("nifty 25500 ce").ok && readTip("nifty 25500 ce")).toMatchObject({ price: null, lots: 1 });
     for (const no of ["", "sell nifty 25500 ce @ 100", "ETH 3000 call", "sensex 80000 ce", "hello"]) expect(readTip(no).ok).toBe(false);
+    const why = (t: string) => { const r = readTip(t); return r.ok ? "" : r.note; };
+    for (const t of ["exit NIFTY 25500 CE at 90", "book profit NIFTY 25500 CE"]) expect(why(t), t).toContain("close a trade");
+    for (const t of ["MIDCAP NIFTY 12000 CE 90", "FINNIFTY 24000 CE"]) expect(why(t), t).toContain("only covers Nifty 50 and Bank Nifty");
+    expect(why("buy NIFTY 25500 CE 100 sell 25700 CE 40")).toContain("more than one option");
     // a share's tip is never read as an index, whatever else the message says
     for (const no of ["BUY RELIANCE 1500 CE 22", "1500 CE 22", "FINNIFTY 24000 CE", "MIDCAP NIFTY 12000 CE 90", "exit NIFTY 25500 CE at 90", "NIFTY 25500 CE exit at 90", "Hedge: buy NIFTY 25500 CE 100 sell 25700 CE 40", "MIDCPNIFTY 12000 PE at 90", "Nifty is weak today, buy TCS 4000 PE at 50"]) expect(readTip(no).ok, no).toBe(false);
-    for (const [t, index] of [["buy nifty 25500 ce at 90, sell at 120", "nifty"], ["Buy Nifty 30 Jan 25500 CE @ 250", "nifty"], ["NIFTY 50 25500 CE at 250", "nifty"], ["bank nifty 29th jan 58500 pe 320", "bank"], ["nifty bank weekly 58500 ce", "bank"]]) expect(readTip(t!), t).toMatchObject({ ok: true, index });
+    for (const [t, index] of [["limit NIFTY 25500 CE buy at 100", "nifty"], ["buy nifty 25500 ce at 90, sell at 120", "nifty"], ["Buy Nifty 30 Jan 25500 CE @ 250", "nifty"], ["NIFTY 50 25500 CE at 250", "nifty"], ["bank nifty 29th jan 58500 pe 320", "bank"], ["nifty bank weekly 58500 ce", "bank"]]) expect(readTip(t!), t).toMatchObject({ ok: true, index });
   });
 });
 

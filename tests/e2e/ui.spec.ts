@@ -27,7 +27,10 @@ test.describe("review", () => {
     await expect(rows.first()).toContainText("You pay now");
     // one worst case everywhere: the headline, the list and the box to tick
     const worst = (await rows.nth(1).locator("dd").textContent())!;
-    await expect(page.locator(".x-agree")).toContainText(`up to ${worst}.`);
+    await expect(page.locator(".x-agree")).toContainText(`up to ${worst}, or up to $`);
+    const half = (await page.locator("#halfNote b").textContent())!;
+    await expect(page.locator("#halfNote")).toContainText(`instead of ${worst}.`);
+    await expect(page.locator(".x-agree")).toContainText(`up to ${half} if only the first order goes through`);
     await expect(page.locator("#contracts")).toContainText("0x");
     await page.clock.runFor(21_000);
     await expect(page.locator("#contracts")).toHaveAttribute("open", "");

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import fc from "fast-check";
 import { chainArb, mkInst, mkTicker, NOW } from "./gen.ts";
-import { maxFeePerUnit, protectiveLimit, quoteForRisk, quoteSpread, selectSpread, sizeContracts, tradable } from "../../src/lib/spread.ts";
+import { maxFeePerUnit, protectiveLimit, quoteForRisk, quoteSpread, selectSpread, sizeContracts, takerFee, tradable } from "../../src/lib/spread.ts";
 import { isAligned, toE18 } from "../../src/lib/units.ts";
 import { profitAt, spreadValue } from "../../src/lib/payoff.ts";
 
@@ -114,7 +114,11 @@ describe("spread quote (property)", () => {
     const L = mkInst({ strike: 1575, type: "P", name: "ETH-20270103-1575-P" }), S = mkInst({ strike: 1525, type: "P", name: "ETH-20270103-1525-P" });
     const legs = (bid: number) => ({ dir: "down" as const, K1: 1575, K2: 1525, width: 50, long: { instrument: L, ticker: mkTicker({ ask: 9.3, mark: 8 }), side: "buy" as const }, short: { instrument: S, ticker: mkTicker({ bid, mark: 2.1, minPrice: 0.3 }), side: "sell" as const } });
     expect(quoteForRisk(legs(0.1), 100)).toMatchObject({ ok: false, reason: "no-book" });
-    expect(quoteForRisk(legs(0.9), 100)).toMatchObject({ ok: true });
+    const r = quoteForRisk(legs(0.9), 100);
+    if (!r.ok) throw new Error();
+    // the first order alone, at the worst price it signs for, with its fee
+    expect(r.quote.halfLoss).toBeCloseTo(r.quote.n * Number(r.quote.longLimit) + takerFee(L, 2500, Number(r.quote.longLimit), r.quote.n), 6);
+    expect(r.quote.halfLoss).toBeGreaterThan(r.quote.worstLoss);
   });
 
   it("reproduces the first real testnet trade (ETH 2600/2700 Oct-16, size 1)", () => {

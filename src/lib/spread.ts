@@ -79,6 +79,7 @@ export interface SpreadQuote {
   longLimit: string; // fill-or-kill limit actually signed: ask + slippage
   shortLimit: string; // bid − slippage
   worstLoss: number; // n × (longLimit − shortLimit) + fees: the most Confirm can cost
+  halfLoss: number; // the most the first order alone can lose, if the second fails and nobody buys the first back
   debit: number; // per spread, = longPrice - shortPrice
   cost: number; // n × debit (premium paid)
   fees: number; // estimated Derive taker fees, both legs
@@ -177,6 +178,7 @@ function quoteAt(legs: SpreadLegs, p: Priced, amount: string, belowMinimum: bool
     longLimit: toE18(longLimit) < toE18(longPrice) ? longPrice : longLimit,
     shortLimit: hasShort && toE18(shortLimit) > toE18(shortPrice) ? shortPrice : shortLimit,
     worstLoss,
+    halfLoss: Math.max(Number(longPrice), Number(longLimit)) * n + takerFee(li, idx, Math.max(Number(longPrice), Number(longLimit)), n),
     debit,
     cost,
     fees,
