@@ -60,6 +60,8 @@ test.describe("trading against the mock exchange", () => {
     await page.locator("[data-close-spread]").click();
     await expect(page.locator("#portStep")).toContainText("filled", { timeout: 10_000 });
     await expect(page.locator("#portfolio")).toContainText("No open positions.", { timeout: 10_000 });
+    // its plan is over at once, so buying the same trade again starts a new one
+    expect(await page.evaluate(() => localStorage.getItem("peo.plans"))).toBe("[]");
   });
 
   test("the exit plan alerts once when it is reached, stays quiet before that, and never repeats @mobile", async ({ page }) => {

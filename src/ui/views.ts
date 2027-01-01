@@ -295,7 +295,7 @@ export function historyHtml(m: { connected: boolean; netName: string; subId: num
   const total = m.spreads.reduce((s, x) => s + x.pnl, 0);
   const spreads = m.spreads.length
     ? `<table class="x-tbl" id="closedSpreads"><thead><tr><th>Spread</th><th>Size</th><th>Closed</th><th>Fees</th><th>P/L</th></tr></thead><tbody>${m.spreads
-        .map((s) => `<tr><td><span class="x-mono">${h(s.long.instrument)}</span><br><span class="x-mono">−${h(s.short.instrument)}</span></td><td class="n">${s.size}</td><td>${h(when(s.closedAt))}</td><td class="n">${h(usd2(s.fees))}</td><td class="n ${pnlCls(s.pnl)}">${h(usd2(s.pnl))}</td></tr>`)
+        .map((s) => `<tr><td><span class="x-mono">${h(s.long.instrument)}</span><br><span class="x-mono">−${h(s.short.instrument)}</span></td><td class="n">${+s.size.toFixed(6)}</td><td>${h(when(s.closedAt))}</td><td class="n">${h(usd2(s.fees))}</td><td class="n ${pnlCls(s.pnl)}">${h(usd2(s.pnl))}</td></tr>`)
         .join("")}</tbody></table><p class="x-step" id="pnlTotal">Realised on closed spreads: <b class="${pnlCls(total)}">${h(usd2(total))}</b> (after fees)</p>`
     : `<p class="x-empty">No closed spreads yet. Spreads held to expiry settle in cash and are not trades, so they do not show here.</p>`;
   const singles = m.closedSingles.length ? `<p class="x-step">Other closed legs: ${m.closedSingles.map((l) => `${h(l.instrument)} ${h(usd2(l.pnl))}`).join(" · ")}</p>` : "";

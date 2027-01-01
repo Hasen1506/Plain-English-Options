@@ -469,21 +469,33 @@ export function startApp(opts: AppOptions = {}) {
     if (view === "portfolio") renderPortfolio();
   }
   const near = new Map<string, "up" | "down">(); // reached at the last check: one price spike is not enough
+  const seenHeld = new Set<string>(); // plans whose positions have shown up in the account
+  const planId = (p: Plan) => `${p.net}|${p.sub}|${p.long}|${p.short}`;
+  /** A closed trade's plan goes at once, so that buying the same trade again starts a new one. */
+  function dropClosed() {
+    const over = plans().filter((p) => {
+      const s = p.net === net ? W.subs.find((x) => x.id === p.sub) : undefined;
+      if (!s) return false; // another wallet's trade
+      const id = planId(p);
+      if (held(p, s.positions)) return void seenHeld.add(id), false;
+      // a trade just opened can take a moment to show up in the account
+      return seenHeld.delete(id) || now() - p.at > 120_000;
+    });
+    if (over.length) savePlans(plans().filter((x) => !over.some((p) => samePlan(x, p))));
+  }
   let planBusy = false;
   async function checkPlans() {
-    if (planBusy || W.st !== "on") return;
+    if (W.st !== "on") return;
+    dropClosed();
+    if (planBusy) return;
     planBusy = true;
     const g = gen;
     try {
       for (const p of plans().filter((x) => x.net === net)) {
         const s = W.subs.find((x) => x.id === p.sub);
         if (!s) continue; // another wallet's trade
-        const save = (next: Plan | null) => savePlans(plans().flatMap((x) => (samePlan(x, p) ? (next ? [next] : []) : [x])));
-        if (!held(p, s.positions)) {
-          if (now() - p.at > 120_000) save(null); // closed
-          continue;
-        }
-        if (p.hit) continue;
+        const save = (next: Plan) => savePlans(plans().map((x) => (samePlan(x, p) ? next : x)));
+        if (p.hit || !held(p, s.positions)) continue;
         const [l, sh] = (await Promise.all([p.long, p.short].map((n) => client.call("public/get_ticker", { instrument_name: n })))).map(parseTicker);
         if (g !== gen) return;
         if (!l || !sh || !((l.bid || l.mark) > 0)) continue;

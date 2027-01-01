@@ -30,6 +30,22 @@ describe("history parsing", () => {
     expect(spreads[0]!.long.instrument).toBe("ETH-20261016-2500-C");
   });
 
+  it("buying the same spread again after closing it is a second row, not one bigger one", () => {
+    const L = "ETH-20270129-1600-C", S = "ETH-20270129-1750-C";
+    const trip = (n: number, k: number) => [
+      tr({ instrument: L, direction: "buy", price: 119, amount: n, fee: 1 }, k),
+      tr({ instrument: S, direction: "sell", price: 53, amount: n, fee: 1 }, k + 1),
+      tr({ instrument: S, direction: "buy", price: 56, amount: n, fee: 1 }, k + 2),
+      tr({ instrument: L, direction: "sell", price: 116, amount: n, fee: 1 }, k + 3),
+    ];
+    const reopened = trip(0.5, 8).slice(0, 2);
+    const { spreads, open } = closedSpreads([...trip(0.71, 0), ...trip(1.43, 4), ...reopened]);
+    expect(spreads.map((s) => s.size)).toEqual([1.43, 0.71]); // newest first
+    expect(spreads[0]!.pnl).toBeCloseTo(-6 * 1.43 - 4, 9);
+    expect(spreads[1]!.pnl).toBeCloseTo(-6 * 0.71 - 4, 9);
+    expect(open.map((l) => l.net)).toEqual([0.5, -0.5]);
+  });
+
   it("legs that are still open are not counted as closed", () => {
     const { spreads, open } = closedSpreads([tr({ instrument: "A-20261016-1-C", direction: "buy", price: 1, amount: 1 }, 0), tr({ instrument: "A-20261016-2-C", direction: "sell", price: 0.5, amount: 1 }, 1)]);
     expect(spreads).toEqual([]);

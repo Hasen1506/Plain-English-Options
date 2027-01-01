@@ -94,10 +94,16 @@ export interface LegSummary {
 
 const EPS = 1e-9;
 
+/** One row per round trip: once a contract is fully closed, the next trade in it starts a new row. */
 export function summariseLegs(trades: TradeRow[]): LegSummary[] {
-  const m = new Map<string, LegSummary>();
+  const m = new Map<string, LegSummary>(), out: LegSummary[] = [];
   for (const t of [...trades].sort((a, b) => a.timestamp - b.timestamp || a.tradeId.localeCompare(b.tradeId))) {
-    const s = m.get(t.instrument) ?? { instrument: t.instrument, bought: 0, sold: 0, net: 0, cash: 0, fees: 0, pnl: 0, firstSide: t.direction, openedAt: t.timestamp, closedAt: t.timestamp };
+    let s = m.get(t.instrument);
+    if (!s || Math.abs(s.net) < EPS) {
+      s = { instrument: t.instrument, bought: 0, sold: 0, net: 0, cash: 0, fees: 0, pnl: 0, firstSide: t.direction, openedAt: t.timestamp, closedAt: t.timestamp };
+      m.set(t.instrument, s);
+      out.push(s);
+    }
     if (t.direction === "buy") {
       s.bought += t.amount;
       s.cash -= t.price * t.amount;
@@ -109,9 +115,8 @@ export function summariseLegs(trades: TradeRow[]): LegSummary[] {
     s.net = s.bought - s.sold;
     s.pnl = s.cash - s.fees;
     s.closedAt = t.timestamp;
-    m.set(t.instrument, s);
   }
-  return [...m.values()];
+  return out;
 }
 
 export interface ClosedSpread {
