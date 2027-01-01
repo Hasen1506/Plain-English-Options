@@ -25,11 +25,10 @@ export async function openApp(page: Page, scenario = "default", opts: WalletOpts
   const w = opts.wallet !== false ? await injectWallet(page, sid, opts) : null;
   const ws = `${MOCK}?scenario=${scenario}&sid=${sid}`;
   const hl = `${VENUES}/hl/{net}/${sid}`;
-  const vr = `${VENUES}/vr/{net}/${sid}`;
   // Circle's fee API (CORS open in real life): the recorded answer of 2026-10-08
   await page.route(/iris-api(-sandbox)?\.circle\.com/, (r) => r.fulfill({ status: 200, contentType: "application/json", headers: { "access-control-allow-origin": "*" }, body: JSON.stringify([{ finalityThreshold: 1000, minimumFee: 0, forwardFee: { low: 200000, med: 200000, high: 200000 } }, { finalityThreshold: 2000, minimumFee: 0, forwardFee: { low: 200000, med: 200000, high: 200000 } }]) }));
-  await page.goto(`/?ws=${encodeURIComponent(ws)}&hl=${encodeURIComponent(hl)}&vr=${encodeURIComponent(vr)}`);
-  await expect(page.locator("#liveTxt")).toContainText("Live · Derive testnet", { timeout: 15_000 });
+  await page.goto(`/?ws=${encodeURIComponent(ws)}&hl=${encodeURIComponent(hl)}#code=test-code`);
+  await pricesReady(page, "testnet");
   return { sid, wallet: w, mock: (method: string, params: object = {}) => mockCall(sid, scenario, method, params, w?.address) };
 }
 
@@ -197,8 +196,42 @@ export async function connectWallet(page: Page, opts: { oneTap?: "skip" | "enabl
   } else await page.locator("#tapLater").click();
 }
 
-export async function toReview(page: Page) {
-  await expect(page.locator("#buy")).toBeEnabled();
-  await page.locator("#buy").click();
+type Peo = { __peo?: { state(): { net: string; q: { fail: string | null } } } };
+/** Option prices of this network have arrived. */
+export async function pricesReady(page: Page, net: "testnet" | "mainnet") {
+  await expect
+    .poll(() => page.evaluate(() => {
+      const s = (window as unknown as Peo).__peo?.state();
+      return s && s.q.fail !== "no-data" ? s.net : "waiting";
+    }), { timeout: 15_000 })
+    .toBe(net);
+}
+
+/** The whole app to real money, from the futures tab: the only network switch outside the start screen. */
+export async function toMainnet(page: Page) {
+  await page.locator(".x-ic[data-view=perps]").click();
+  await page.locator("#perps [data-net=mainnet]").click();
+  await pricesReady(page, "mainnet");
+}
+
+/** Answer the start screen's five questions (sentence look). */
+export async function answerFind(page: Page, risk = "$250") {
+  const opt = (k: string, text: string | RegExp) => page.locator(`#ask-${k} .s-opt`, { hasText: text }).first().click();
+  await opt("coin", "ETH");
+  await opt("dir", "Up");
+  await opt("when", /Oct 30|Nov 27/);
+  await opt("far", "A fair bit");
+  await opt("risk", new RegExp(`^\\${risk}$`));
+}
+
+/** From anywhere to the review screen, through the start screen, on the practice network. */
+export async function toReview(page: Page, risk = "$250") {
+  await page.locator(".x-ic[data-view=start]").click();
+  await page.locator("#start [data-v=find]").click();
+  await answerFind(page, risk);
+  const review = page.locator("#start [data-do=review]"), place = page.locator("#start .s-place");
+  await expect(place.or(review).first()).toBeVisible({ timeout: 15_000 });
+  if (!(await review.count())) await place.first().click();
+  await review.click({ timeout: 15_000 });
   await expect(page.locator("#review .x-rh")).toBeVisible();
 }

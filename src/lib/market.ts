@@ -3,8 +3,8 @@
 import { MIN_EXPIRY_MS } from "../config.ts";
 import type { Instrument, Ticker } from "./ticker.ts";
 import type { BuilderState, QuoteResult } from "./state.ts";
-import { probabilityAt, yearsUntil, type SmilePoint } from "./pricing.ts";
-import { quoteSpread, selectSpread } from "./spread.ts";
+import { interpolateIv, probabilityAt, yearsUntil, type Direction, type SmilePoint } from "./pricing.ts";
+import { quoteForRisk, selectSpread, tradable } from "./spread.ts";
 import { expiryLabel, type ExpiryLabel } from "./format.ts";
 
 /** Expiries with at least one active, not-yet-deactivated option, far enough out. */
@@ -66,7 +66,32 @@ export function liveQuote(
   const probability = probabilityFor(s, instruments, tickers, s.expiryKey, expiryMs, now);
   const sel = selectSpread(instruments, tickers, spot, s.target, s.dir, s.expiryKey, now);
   if (!sel.ok) return { quote: null, fail: sel.reason, probability, spot };
-  const q = quoteSpread(sel.legs, s.amount);
-  if (!q.ok) return { quote: null, fail: q.reason, probability, spot };
-  return { quote: q.quote, fail: null, probability, spot };
+  const r = quoteForRisk(sel.legs, s.risk);
+  if (!r.ok) return { quote: null, fail: r.reason, probability, spot, smallest: r.smallest };
+  return { quote: r.quote, fail: null, probability, spot, bookLimited: r.bookLimited };
+}
+
+/** Listed strikes past the current price, nearest first: the prices a spread can be aimed at. */
+export function targetsFor(instruments: Instrument[], tickers: Record<string, Ticker>, spot: number, dir: Direction, expiryKey: string, now: number): number[] {
+  const up = dir === "up";
+  const ks = tradable(instruments, expiryKey, dir, now).filter((i) => tickers[i.name] && (up ? i.strike > spot : i.strike < spot)).map((i) => i.strike);
+  return [...new Set(ks)].sort((a, b) => Math.abs(a - spot) - Math.abs(b - spot));
+}
+
+/**
+ * "A little", "a fair bit" and "a lot", as listed strikes: half, one and two times the
+ * move the option prices themselves imply by that date. Fewer when fewer are listed.
+ */
+export function pickTargets(targets: number[], smile: SmilePoint[], spot: number, dir: Direction, years: number): number[] {
+  if (!targets.length || !(spot > 0)) return [];
+  const iv = interpolateIv(smile, spot);
+  if (!iv) return targets.slice(0, 3);
+  const sd = iv * Math.sqrt(years), g = dir === "up" ? 1 : -1;
+  const out: number[] = [];
+  for (const m of [0.5, 1, 2]) {
+    const want = spot * Math.exp(g * m * sd);
+    const k = targets.reduce((a, b) => (Math.abs(b - want) < Math.abs(a - want) ? b : a));
+    if (!out.includes(k)) out.push(k);
+  }
+  return out;
 }

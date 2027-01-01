@@ -1,7 +1,7 @@
 // Trading categories for perp markets (Crypto, Commodities & metals, Stocks, Indices, FX).
 // A venue only shows the categories it really lists: every category comes from the
 // venue's own data (Hyperliquid: the deployer-set category annotation of HIP-3
-// markets; Veranta: the price feed's `assetType`), never from a guess on the ticker.
+// markets), never from a guess on the ticker.
 // Pure and unit-tested.
 
 export type MarketCategory = "crypto" | "commodities" | "stocks" | "indices" | "fx";
@@ -39,23 +39,6 @@ export function categoryFromHl(raw: unknown): MarketCategory | null {
   if (c === "stocks" || c === "stock" || c === "equities" || c === "equity") return "stocks";
   if (c === "indices" || c === "index") return "indices";
   if (c === "fx" || c === "forex") return "fx";
-  return null;
-}
-
-/** Index pairs on Veranta (their feeds are the index ETFs: US500 → SPY, US100 → QQQ). */
-const VERANTA_INDEX_PAIRS = new Set(["US500", "US100", "US30", "US2000"]);
-
-/**
- * Veranta pair → ours, from its price feed attributes (`assetType`: crypto | fx | metal |
- * commodity | equity). Equity pairs that are indices (US500, US100) go to Indices.
- */
-export function categoryFromVeranta(assetType: unknown, from: string): MarketCategory | null {
-  if (typeof assetType !== "string") return null;
-  const t = assetType.trim().toLowerCase();
-  if (t === "crypto") return "crypto";
-  if (t === "fx") return "fx";
-  if (t === "metal" || t === "commodity") return "commodities";
-  if (t === "equity") return VERANTA_INDEX_PAIRS.has(from.toUpperCase()) ? "indices" : "stocks";
   return null;
 }
 

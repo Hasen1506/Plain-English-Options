@@ -55,7 +55,6 @@ export interface PerpPanelModel {
   asset: string;
   venueName: string;
   /** Label of the venue's own connect button (default "Connect wallet to <venue>"). */
-  connectLabel?: string;
   netName: string;
   mainnet: boolean;
   connected: boolean;
@@ -71,7 +70,7 @@ export interface PerpPanelModel {
   canWithdraw?: boolean;
   maxCost: number | null;
   leverageCap: number;
-  /** venues with their own wallet connection (Hyperliquid, Veranta) */
+  /** venues with their own wallet connection (Hyperliquid) */
   canConnect?: boolean;
   accountLabel?: string; // "Subaccount" (Derive) | "Account"
   marginModes?: readonly string[];
@@ -87,7 +86,7 @@ export function perpPanelHtml(m: PerpPanelModel): string {
   const modeRow = m.marginModes && m.marginModes.length > 1 ? `<div><dt><label for="perpMode">Margin</label></dt><dd><select id="perpMode" class="x-pick">${m.marginModes.map((x) => `<option value="${h(x)}"${x === m.marginMode ? " selected" : ""}>${x === "cross" ? "Cross (whole account backs it)" : "Isolated (only this margin at risk)"}</option>`).join("")}</select></dd></div>` : "";
   const subRow0 = !m.connected
     ? m.canConnect
-      ? `<div><dt>${h(label)}</dt><dd><button type="button" class="x-edit x-small" id="perpVenueConnect">${h(m.connectLabel ?? `Connect wallet to ${m.venueName}`)}</button></dd></div>`
+      ? `<div><dt>${h(label)}</dt><dd><button type="button" class="x-edit x-small" id="perpVenueConnect">${h(`Connect wallet to ${m.venueName}`)}</button></dd></div>`
       : `<div><dt>${h(label)}</dt><dd>Connect your wallet</dd></div>`
     : m.accounts.length
       ? m.canConnect
@@ -215,7 +214,7 @@ export function perpHistoryHtml(rows: PerpHistoryRow[], total: number, fundingEr
   );
 }
 
-// ---------- venue account (venues with their own wallet: Hyperliquid, Veranta) ----------
+// ---------- venue account (venues with their own wallet: Hyperliquid) ----------
 
 export interface VenueAccountModel {
   venue: string;
@@ -296,8 +295,7 @@ export function compareHtml(asset: string, rows: CompareRow[]): string {
   );
 }
 
-/** "$0.14 taker · 0.045% + $0.10": the rate is read back from the fee the quote charges, so a venue
- *  that prices its own fee (Veranta: by open-interest skew) is described as it is charged. */
+/** "$0.14 taker · 0.045% + $0.10": the rate is read back from the fee the quote charges. */
 export function feeWords(q: Pick<PerpQuote, "estFee" | "notional" | "inst">): string {
   const r = q.notional > 0 ? Math.max(0, q.estFee - q.inst.baseFee) / q.notional : 0;
   const near = (x: number) => Math.abs(r - x) < 1e-9;

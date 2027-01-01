@@ -90,7 +90,8 @@ export interface SpreadQuote {
   depthOk: boolean; // the top of book can fill n on both legs
 }
 
-export type QuoteFail = "no-price" | "no-edge" | "too-large";
+/** "risk-too-small" and "no-book" only come from quoteForRisk (the "Find me a trade" screen). */
+export type QuoteFail = "no-price" | "no-edge" | "too-large" | "risk-too-small" | "no-book";
 
 /** Derive's taker fee for one fill: n × min(rate × index, cap × price) + base fee. */
 export function takerFee(inst: Instrument, index: number, price: number, n: number): number {
@@ -117,7 +118,20 @@ export function sizeContracts(x: number, inst: Instrument): { amount: string; be
   return { amount: fromE18(toE18(floored)), belowMinimum: false };
 }
 
-export function quoteSpread(legs: SpreadLegs, profitWanted: number, slippage = SLIPPAGE): { ok: true; quote: SpreadQuote } | { ok: false; reason: QuoteFail } {
+interface Priced {
+  longPrice: string;
+  shortPrice: string;
+  hasShort: boolean;
+  debit: number;
+  mark: boolean;
+  idx: number;
+  edge: number; // what one contract pair makes at best, after its per-contract fees
+  baseFees: number; // flat fee per order, both legs
+  sizing: Instrument; // the coarser amount step and the larger minimum of the two legs
+}
+
+/** Both legs at the book, tick-aligned. Shared by the profit-sized and the risk-sized quote. */
+function priceLegs(legs: SpreadLegs): { ok: true; p: Priced } | { ok: false; reason: QuoteFail } {
   const l = legPrice(legs.long), s = legPrice(legs.short);
   if (!(l.px > 0) || !(s.px >= 0)) return { ok: false, reason: "no-price" };
   const li = legs.long.instrument, si = legs.short.instrument;
@@ -129,14 +143,21 @@ export function quoteSpread(legs: SpreadLegs, profitWanted: number, slippage = S
   const step = toE18(li.amountStep) > toE18(si.amountStep) ? li : si;
   const idx = legs.long.ticker.index || legs.short.ticker.index;
   const hasShort = Number(shortPrice) > 0;
-  // size so that the payout AFTER fees is at least what the user asked for
   const perUnitFees = takerFee(li, idx, Number(longPrice), 1) - li.baseFee + (hasShort ? takerFee(si, idx, Number(shortPrice), 1) - si.baseFee : 0);
-  const baseFees = li.baseFee + (hasShort ? si.baseFee : 0);
   const edge = W - debit - perUnitFees;
   if (!(edge > 0)) return { ok: false, reason: "no-edge" };
-  const sized = sizeContracts((profitWanted + baseFees) / edge, { ...step, minAmount: maxDec(li.minAmount, si.minAmount) });
-  if (!sized) return { ok: false, reason: "too-large" };
-  const n = Number(sized.amount);
+  return {
+    ok: true,
+    p: { longPrice, shortPrice, hasShort, debit, mark: l.mark || s.mark, idx, edge, baseFees: li.baseFee + (hasShort ? si.baseFee : 0), sizing: { ...step, minAmount: maxDec(li.minAmount, si.minAmount) } },
+  };
+}
+
+/** Everything about the spread at one exact size. */
+function quoteAt(legs: SpreadLegs, p: Priced, amount: string, belowMinimum: boolean, slippage: number): SpreadQuote {
+  const { longPrice, shortPrice, hasShort, debit, idx } = p;
+  const li = legs.long.instrument, si = legs.short.instrument;
+  const W = legs.width;
+  const n = Number(amount);
   const cost = n * debit;
   const fees = takerFee(li, idx, Number(longPrice), n) + (hasShort ? takerFee(si, idx, Number(shortPrice), n) : 0);
   const per = (cost + fees) / n;
@@ -146,27 +167,62 @@ export function quoteSpread(legs: SpreadLegs, profitWanted: number, slippage = S
   const worstFees = takerFee(li, idx, Number(longLimit), n) + (hasShort ? takerFee(si, idx, Number(shortLimit), n) : 0);
   const worstLoss = Math.max(cost + fees, n * (Number(longLimit) - Number(shortLimit)) + worstFees);
   return {
-    ok: true,
-    quote: {
-      legs,
-      amount: sized.amount,
-      n,
-      longPrice,
-      shortPrice,
-      longLimit: toE18(longLimit) < toE18(longPrice) ? longPrice : longLimit,
-      shortLimit: hasShort && toE18(shortLimit) > toE18(shortPrice) ? shortPrice : shortLimit,
-      worstLoss,
-      debit,
-      cost,
-      fees,
-      maxLoss: cost + fees,
-      maxProfit: n * W - cost - fees,
-      breakeven: legs.dir === "up" ? legs.K1 + per : legs.K1 - per,
-      priced: l.mark || s.mark ? "mark" : "book",
-      belowMinimum: sized.belowMinimum,
-      depthOk: n <= legs.long.ticker.askSize && (Number(shortPrice) === 0 || n <= legs.short.ticker.bidSize),
-    },
+    legs,
+    amount,
+    n,
+    longPrice,
+    shortPrice,
+    longLimit: toE18(longLimit) < toE18(longPrice) ? longPrice : longLimit,
+    shortLimit: hasShort && toE18(shortLimit) > toE18(shortPrice) ? shortPrice : shortLimit,
+    worstLoss,
+    debit,
+    cost,
+    fees,
+    maxLoss: cost + fees,
+    maxProfit: n * W - cost - fees,
+    breakeven: legs.dir === "up" ? legs.K1 + per : legs.K1 - per,
+    priced: p.mark ? "mark" : "book",
+    belowMinimum,
+    depthOk: n <= lt.askSize && (Number(shortPrice) === 0 || n <= st.bidSize),
   };
+}
+
+export function quoteSpread(legs: SpreadLegs, profitWanted: number, slippage = SLIPPAGE): { ok: true; quote: SpreadQuote } | { ok: false; reason: QuoteFail } {
+  const r = priceLegs(legs);
+  if (!r.ok) return r;
+  // size so that the payout AFTER fees is at least what the user asked for
+  const sized = sizeContracts((profitWanted + r.p.baseFees) / r.p.edge, r.p.sizing);
+  if (!sized) return { ok: false, reason: "too-large" };
+  return { ok: true, quote: quoteAt(legs, r.p, sized.amount, sized.belowMinimum, slippage) };
+}
+
+/**
+ * The biggest spread that can never cost more than `risk`, counting fees and the
+ * worst price the signed orders allow, and no bigger than what is on the book.
+ * `smallest` is what the exchange minimum could cost, when that is above `risk`.
+ */
+export function quoteForRisk(legs: SpreadLegs, risk: number, slippage = SLIPPAGE): { ok: true; quote: SpreadQuote; bookLimited: boolean } | { ok: false; reason: QuoteFail; smallest?: number } {
+  const r = priceLegs(legs);
+  if (!r.ok) return r;
+  const { p } = r;
+  if (p.mark) return { ok: false, reason: "no-book" };
+  const { amountStep, minAmount, maxAmount } = p.sizing;
+  const min = alignUp(Number(minAmount), amountStep);
+  const least = quoteAt(legs, p, min, false, slippage);
+  if (!least.depthOk) return { ok: false, reason: "no-book" };
+  if (!(risk >= least.worstLoss)) return { ok: false, reason: "risk-too-small", smallest: least.worstLoss };
+  const perContract = (least.worstLoss - p.baseFees) / least.n;
+  const wanted = (risk - p.baseFees) / perContract;
+  const depth = Math.min(legs.long.ticker.askSize, legs.short.ticker.bidSize);
+  let amount = alignDown(Math.min(wanted, depth, Number(maxAmount)), amountStep);
+  if (toE18(amount) < toE18(min)) amount = min;
+  let quote = quoteAt(legs, p, amount, false, slippage);
+  // float rounding can land one step over the limit; never let it
+  while (quote.worstLoss > risk && toE18(amount) > toE18(min)) {
+    amount = fromE18(toE18(amount) - toE18(amountStep));
+    quote = quoteAt(legs, p, amount, false, slippage);
+  }
+  return { ok: true, quote, bookLimited: Math.min(depth, Number(maxAmount)) < wanted };
 }
 
 const maxDec = (a: string, b: string): string => (toE18(a) >= toE18(b) ? a : b);

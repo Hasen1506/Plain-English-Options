@@ -1,9 +1,6 @@
-// Small motion helpers: popover spring-in / fade-out, number roll, pill resize,
-// slider fill. Everything is skipped when the user prefers reduced motion.
+// Small motion helpers: popover spring-in / fade-out, slider fill. Everything is skipped when the user prefers reduced motion.
 
-import { canRoll, easeOut, rollText } from "../lib/roll.ts";
-
-export const reducedMotion = (): boolean => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+const reducedMotion = (): boolean => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 /** Spring the popover in (scale + fade), growing from the pill that opened it. */
 export function popIn(pop: HTMLElement, originX: number): void {
@@ -27,62 +24,6 @@ export function popOut(pop: HTMLElement): void {
   ghost.classList.add("is-out");
   pop.parentElement.insertBefore(ghost, pop);
   setTimeout(() => ghost.remove(), 160);
-}
-
-const runs = new WeakMap<HTMLElement, { to: string; raf: number }>();
-const lastNum = new WeakMap<HTMLElement, string>(); // last text with a number, to roll from after a "…"
-const RAF = (f: FrameRequestCallback) => (typeof requestAnimationFrame === "function" ? requestAnimationFrame(f) : (setTimeout(() => f(Date.now()), 16) as unknown as number));
-const CAF = (id: number) => (typeof cancelAnimationFrame === "function" ? cancelAnimationFrame(id) : clearTimeout(id));
-const clock = () => (typeof performance !== "undefined" ? performance.now() : Date.now());
-
-/** Animate a pill's width from w0 to its natural width (spring), then let it size itself again. */
-function springWidth(pill: HTMLElement, w0: number): void {
-  pill.style.transition = "none";
-  pill.style.width = "";
-  const w1 = pill.offsetWidth;
-  if (Math.abs(w1 - w0) < 1 || reducedMotion()) return;
-  pill.style.transition = "none";
-  pill.style.width = w0 + "px";
-  void pill.offsetWidth;
-  pill.style.transition = "width .24s cubic-bezier(.34,1.4,.64,1)";
-  pill.style.width = w1 + "px";
-  pill.classList.add("is-sizing");
-  const done = () => {
-    pill.style.transition = "";
-    pill.style.width = "";
-    pill.classList.remove("is-sizing");
-  };
-  clearTimeout(Number(pill.dataset.sizeT ?? 0));
-  pill.dataset.sizeT = String(setTimeout(done, 280));
-}
-
-/**
- * Set an element's text. With `animate`, a number in it counts from the old value to the
- * new one (about 0.4 s); with `pill`, that pill's width springs to fit the new text.
- */
-export function setText(el: HTMLElement, to: string, o: { animate?: boolean; pill?: HTMLElement | null } = {}): void {
-  const cur = runs.get(el);
-  if (cur) {
-    if (cur.to === to) return;
-    CAF(cur.raf);
-    runs.delete(el);
-  }
-  const shown = el.textContent ?? "";
-  if (shown === to && !cur) return;
-  const from = canRoll(shown, to) ? shown : (lastNum.get(el) ?? shown);
-  if (/\d/.test(to)) lastNum.set(el, to);
-  const w0 = o.pill ? o.pill.offsetWidth : 0;
-  el.textContent = to;
-  if (o.pill) springWidth(o.pill, w0);
-  if (!o.animate || reducedMotion() || !canRoll(from, to)) return;
-  const t0 = clock(), D = 420;
-  const step = () => {
-    const t = (clock() - t0) / D;
-    el.textContent = rollText(from, to, easeOut(t));
-    if (t < 1) runs.set(el, { to, raf: RAF(step) });
-    else runs.delete(el);
-  };
-  step();
 }
 
 /** Paint a range input's filled part (CSS var --p) to match its value. */

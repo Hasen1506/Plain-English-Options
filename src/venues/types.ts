@@ -135,11 +135,9 @@ export interface PerpVenue {
   history(acct: VenueAccount): Promise<{ trades: TradeRow[]; funding: FundingEvent[] }>;
   isPerp(instrument: string): boolean;
 
-  // ---- optional: venues with their own wallet connection (Hyperliquid, Veranta) ----
+  // ---- optional: venues with their own wallet connection (Hyperliquid) ----
   /** Connect the injected wallet to this venue (Derive uses the app's own sign-in instead). */
   connect?(): Promise<void>;
-  /** Words on the connect button (Veranta testnet: "Start practice account"). */
-  connectLabel?(): string;
   /** Revoke/expire the one-tap key and forget the wallet. */
   disconnect?(): Promise<void>;
   /** The market on screen (venues that fetch a book per market). */
@@ -152,10 +150,6 @@ export interface PerpVenue {
   riskWords?(): string;
   /** Where the collateral lives, in plain words ("USDC deposited on Hyperliquid (from Arbitrum)"). */
   collateralWords?(): string;
-  /** Venue-specific open fee for a quote (Veranta: maker or taker by open-interest skew, not by order type). */
-  openFee?(q: PerpQuote): number;
-  /** Venue-specific liquidation estimate for an isolated quote (Veranta: loss = 85% of margin). */
-  liquidationPrice?(q: PerpQuote): number | null;
   /** Leverage the venue will actually use for a requested one (Hyperliquid: whole numbers). */
   effectiveLeverage?(market: string, lev: number): number;
   /** Orders that are open (resting limits) for the account, when the venue tracks them separately. */
@@ -163,8 +157,6 @@ export interface PerpVenue {
   cancelOrder?(acct: VenueAccount, orderId: string, instrument: string): Promise<void>;
   /** Last 24 h of hourly closes for the market list's sparkline (oldest first; [] = none). */
   sparkline?(market: string): Promise<number[]>;
-  /** Venues that price markets one by one (Veranta): also price these on the next tickers() call. */
-  prime?(markets: string[]): void;
 }
 
 export type MarginMode = "cross" | "isolated";

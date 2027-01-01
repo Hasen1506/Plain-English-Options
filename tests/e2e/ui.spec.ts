@@ -1,103 +1,12 @@
-// The concept-video polish: pill popovers (live cost, sparklines, target badge, expiry
-// chances), motion that respects reduced-motion, number roll on token switch, the
-// two-column review, empty states, and the perps venue picker. Against the mock exchange.
-import { expect, test, type Page } from "@playwright/test";
+// The two-column review, empty states, and the perps venue picker. Against the mock exchange.
+import { expect, test } from "@playwright/test";
 import { connectWallet, openApp, toReview } from "./helpers.ts";
-import { changeText, parseIndexChart } from "../../src/lib/spark.ts";
-import rec from "../fixtures/index-chart-testnet.json" with { type: "json" };
-
-/** Every text #id showed during `ms` after `act` (to see a count-up happen). */
-async function textsDuring(page: Page, id: string, act: () => Promise<void>, ms = 900): Promise<string[]> {
-  await page.evaluate((id) => {
-    const el = document.getElementById(id)!;
-    const seen: string[] = [el.textContent ?? ""];
-    (window as unknown as { __seen: string[] }).__seen = seen;
-    new MutationObserver(() => seen.push(el.textContent ?? "")).observe(el, { childList: true, characterData: true, subtree: true });
-  }, id);
-  await act();
-  await page.waitForTimeout(ms);
-  return page.evaluate(() => (window as unknown as { __seen: string[] }).__seen);
-}
-
-test.describe("builder popovers", () => {
-  test("amount shows live cost; asset list has price, 24h % and real sparklines; target badge; expiry kinds and chances @mobile", async ({ page }) => {
-    await openApp(page);
-    await expect(page.locator("#qCost")).toContainText("It costs $");
-
-    // amount: type or drag, live cost under the slider
-    await page.locator("[data-pop=amt]").click();
-    await expect(page.locator("#pop")).toHaveClass(/is-in/); // springs in
-    await expect(page.locator("#amtCap")).toHaveText(/^costs \$[\d,]+$/);
-    const cost1 = await page.locator("#amtCap").textContent();
-    await page.locator("#popRg").fill("3000");
-    await expect(page.locator("#pAmt")).toHaveText("$3,000");
-    await expect(page.locator("#amtCap")).not.toHaveText(cost1!);
-    expect(await page.locator(".x-rangewrap").evaluate((e) => getComputedStyle(e).getPropertyValue("--pn").trim())).not.toBe("");
-    await page.keyboard.press("Escape");
-    await expect(page.locator("#pop")).toBeHidden();
-
-    // asset list: every token with price, 24h % and a sparkline drawn from the recorded index candles
-    await page.locator("[data-pop=asset]").click();
-    const rows = page.locator("#pop .x-list--assets button");
-    await expect(rows).toHaveCount(7);
-    await expect(page.locator("#pop")).toContainText("Choose an options token");
-    await expect(rows.first()).toContainText("ETH");
-    await expect(rows.first()).toContainText("-1.6%");
-    await expect(page.locator("#pop .x-spark")).toHaveCount(7);
-    await expect(page.locator('#pop [aria-current="true"]')).toContainText("ETH");
-    // a flat (0.0%) testnet perp falls back to the 24h change of the index candles the sparkline draws
-    const sol = parseIndexChart((rec.series as Record<string, unknown>).SOL);
-    const ch = sol[sol.length - 1]! / sol[0]! - 1;
-    await expect(page.locator('#pop [data-chg="SOL"]')).toHaveText(changeText(ch));
-
-    // switching token rolls the numbers to the new spot
-    const seen = await textsDuring(page, "spotTag", () => page.locator("#pop button", { hasText: "BTC" }).click());
-    await expect(page.locator("#spotTag")).toHaveText(/^BTC \$\d{2},\d{3}$/);
-    expect(new Set(seen.filter((t) => t.startsWith("BTC $"))).size).toBeGreaterThan(3); // counted up, not jumped
-    await page.locator("[data-pop=asset]").click();
-    await page.locator("#pop button", { hasText: "ETH" }).click();
-
-    // target: badge over the thumb and the chance line
-    await page.locator("[data-pop=tgt]").click();
-    await expect(page.locator("#tgtBadge")).toHaveText(/^[+-]\d+%$/);
-    await expect(page.locator("#tgtCap")).toHaveText(/^\d+% chance · [+-]\d+% from now$/);
-    await page.locator("#popIn").fill("3000");
-    await page.locator("#popIn").press("Enter");
-    await expect(page.locator("#tgtBadge")).toHaveText("+16%");
-    await page.keyboard.press("Escape");
-
-    // dates: day, days left, kind, and a chance pill per expiry
-    await page.locator("[data-pop=date]").click();
-    const dates = page.locator("#pop .x-list--dates button");
-    await expect(dates.first()).toBeVisible();
-    const n = await dates.count();
-    await expect(page.locator("#pop [data-chance]")).toHaveCount(n);
-    await expect(page.locator("#pop .x-list--dates")).toContainText(/\d+ days · (Weekly|Monthly|Quarterly)/);
-    await expect(page.locator('#pop [aria-current="true"] .x-chance')).toHaveText(/^\d+%$/);
-    await expect(dates.filter({ hasText: "Oct 30" })).toContainText("Monthly");
-  });
-
-  test("reduced motion: no spring, numbers jump straight to the answer", async ({ page }) => {
-    await page.emulateMedia({ reducedMotion: "reduce" });
-    await openApp(page);
-    await page.locator("[data-pop=asset]").click();
-    await expect(page.locator("#pop")).toBeVisible();
-    await expect(page.locator("#pop")).not.toHaveClass(/is-in/);
-    const seen = await textsDuring(page, "spotTag", () => page.locator("#pop button", { hasText: "BTC" }).click());
-    // at most the perp-ticker spot and then the option-book spot: no counting in between
-    expect(new Set(seen.filter((t) => t.startsWith("BTC $") && !t.endsWith("…"))).size).toBeLessThanOrEqual(2);
-  });
-});
 
 test.describe("review", () => {
   test("position card, outcomes, chart tooltips, collapsible contracts, details list, countdown ring", async ({ page }) => {
     await openApp(page);
     await connectWallet(page);
-    await page.locator("[data-pop=amt]").click();
-    await page.locator("#popIn").fill("100");
-    await page.locator("#popIn").press("Enter");
-    await page.keyboard.press("Escape");
-    await toReview(page);
+    await toReview(page, "$100");
     const left = page.locator("#review .x-pos-card");
     await expect(left).toContainText("Your position");
     await expect(left.locator(".x-rh mark")).toHaveCount(3);
@@ -159,12 +68,12 @@ test.describe("perps venue picker", () => {
     await page.locator("[data-view=perps]").click();
     await expect(page.locator("#perpMarkets tbody tr").first()).toBeVisible({ timeout: 10_000 });
     const btns = page.locator("#venuePick button");
-    await expect(btns).toHaveCount(3);
-    await expect(page.locator("#venuePick .x-dot")).toHaveCount(3);
+    await expect(btns).toHaveCount(2);
+    await expect(page.locator("#venuePick .x-dot")).toHaveCount(2);
     await expect(btns.nth(0).locator(".x-dot")).toHaveClass(/is-ok/);
     await expect(btns.nth(1).locator(".x-dot")).toHaveClass(/is-warn/);
     // labels stay on one line
-    for (let i = 0; i < 3; i++) {
+    for (let i = 0; i < 2; i++) {
       const bb = await btns.nth(i).boundingBox();
       expect(bb!.height).toBeLessThan(44);
     }

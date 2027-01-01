@@ -53,7 +53,7 @@ export const NETWORKS: Record<NetworkId, Network> = {
   },
 };
 
-/** Assets offered in the sentence builder (those with listed options on v3). */
+/** Assets offered on the start screen (those with listed options on v3). */
 export const ASSETS = ["ETH", "BTC", "SOL", "HYPE", "ADA", "LIT", "CC"] as const;
 export type Asset = (typeof ASSETS)[number];
 

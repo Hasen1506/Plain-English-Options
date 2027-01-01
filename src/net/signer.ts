@@ -96,14 +96,6 @@ export const ADD_CHAIN: Record<number, object> = {
     rpcUrls: ["https://sepolia-rollup.arbitrum.io/rpc"],
     blockExplorerUrls: ["https://sepolia.arbiscan.io"],
   },
-  // Veranta (USDC stays in the wallet on Base)
-  8453: {
-    chainId: "0x2105",
-    chainName: "Base",
-    nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 },
-    rpcUrls: ["https://mainnet.base.org"],
-    blockExplorerUrls: ["https://basescan.org"],
-  },
 };
 
 const isUnknownChain = (e: unknown) => walletErrorCode(e) === 4902 || /unrecognized chain|unknown chain|not been added/i.test((e as { message?: string })?.message ?? "");
