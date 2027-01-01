@@ -50,7 +50,7 @@ Most users are expected to know nothing about options, so:
 
 - **Back and refresh** (`src/start/nav.ts`): every answer is one step in the browser's history, with the answers stored in that step. Back closes an open sheet first. After an order, Back does not lead to its order screen again. Changing network signs the wallet out, so Back never does that to a connected wallet.
 - **The bad side is as loud as the good one:** the chance of losing money stands under the headline in the same size, on the answer and on the order screen. Trading words, contract names and order ids are only under "More details".
-- **After a sale** the app says what came back and what the trade won or lost (`soldText` in `src/ui/views.ts`), with the exact price paid if this device placed the trade, otherwise from Derive's average prices without the entry fees.
+- **After a sale** the app says what came back and what the trade won or lost (`soldText` in `src/ui/views.ts`), with the exact price paid if this device placed the trade, otherwise from Derive's average prices, which include the opening fees.
 - **One-tap trading** is offered after the first trade, not at sign-in.
 - **Times** are in the device's own time zone.
 - **Tips** (`readTip`): the name right before the strike must be Nifty or Bank Nifty; anything else is refused, never guessed.

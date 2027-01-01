@@ -271,7 +271,7 @@ export function createShell(o: ShellOptions) {
         return q(`How far ${d === "down" ? "down" : "up"}?`, list.length ? "These are prices you can actually trade." : loading ? "Getting the prices on sale…" : "Nothing is on sale that way for this date. Pick another date.", list.map((v, i) => opt(names[i]!, String(v), `to ${price(v)}${sp ? ` (${Math.abs(Math.round((v / sp - 1) * 100))}% away)` : ""}`, v === target())));
       }
       case "risk":
-        return q("How much can you lose and be fine?", "Fees are included. The trade can never lose more than this.", RISKS.map((r) => opt(whole(r), String(r), "", r === toNum(A.risk ?? ""))), { prefix: "$", steps: [] });
+        return q("How much can you lose and be fine?", "Fees are included. Once you own the whole trade, it can never lose more than this.", RISKS.map((r) => opt(whole(r), String(r), "", r === toNum(A.risk ?? ""))), { prefix: "$", steps: [] });
       case "idx":
         return q("Which index is your trade on?", "", (Object.keys(INDICES) as IndexId[]).map((i) => opt(INDICES[i].name, i, "", A.idx === i)));
       case "now":

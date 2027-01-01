@@ -14,6 +14,20 @@ describe("views", () => {
     expect(r.pairs.map(([a, b]) => [a.instrument, b.instrument])).toEqual([["ETH-20261016-2600-C", "ETH-20261016-2700-C"]]);
     expect(r.singles.map((p) => p.instrument)).toEqual(["BTC-20261016-90000-P"]);
   });
+  it("two trades that share a contract stay two spreads, as the plans say, and nothing is lost", () => {
+    const [L, A, B] = ["ETH-20270104-1600-C", "ETH-20270104-1650-C", "ETH-20270104-1700-C"];
+    const all = [{ ...pos(L, 3.21), unrealizedPnl: -3.21 }, pos(A, -1.83), pos(B, -1.38)];
+    for (const plans of [[], [{ long: L, short: B, n: 1.38 }, { long: L, short: A, n: 1.83 }]]) {
+      const r = pairSpreads(all, plans);
+      expect(r.singles).toEqual([]);
+      expect(new Map(r.pairs.map(([a, b]) => [b.instrument, +a.amount.toFixed(9)]))).toEqual(new Map([[A, 1.83], [B, 1.38]]));
+      expect(r.pairs.reduce((s, [a]) => s + a.unrealizedPnl, 0)).toBeCloseTo(-3.21, 9);
+    }
+    // bought more than was sold: the rest stands alone
+    const extra = pairSpreads([pos(L, 2), pos(A, -0.5)]);
+    expect(extra.pairs.map(([a, b]) => [a.amount, b.amount])).toEqual([[0.5, -0.5]]);
+    expect(extra.singles.map((p) => p.amount)).toEqual([1.5]);
+  });
   it("escapes everything that comes from the network", () => {
     const html = portfolioHtml({ id: 1, riskUniverse: 1, managerId: 1, value: 1, ...M, initialMargin: 0, positions: [pos('<img src=x onerror="1">', 1)], openOrders: [] }, "Testnet", true);
     expect(html).not.toContain("<img");
@@ -48,6 +62,12 @@ describe("views", () => {
     const h = historyHtml({ connected: false, netName: "Mainnet", subId: null, spreads: [], closedSingles: [], trades: [], orders: [], loading: false, error: null });
     expect(h).toContain("historyEmpty");
   });
+  it("history: halves that were sold back count in the total too", () => {
+    const leg = (instrument: string, pnl: number) => ({ instrument, bought: 1, sold: 1, net: 0, cash: 0, fees: 0, pnl, firstSide: "buy" as const, openedAt: 1, closedAt: 2 });
+    const long = leg("ETH-20270129-1600-C", -5), short = leg("ETH-20270129-1700-C", -4.74);
+    const h = historyHtml({ connected: true, netName: "Testnet", subId: 1, spreads: [{ long, short, size: 1, pnl: -9.74, fees: 2.22, openedAt: 1, closedAt: 2, heldToEnd: false }], closedSingles: [leg("ETH-20270103-1575-P", -12.87)], trades: [], orders: [], loading: false, error: null });
+    expect(h).toContain("−$22.61</b> (after fees)");
+  });
   it("review: wallet row, collapsible contracts, axis under the strikes, countdown ring", () => {
     const L = mkInst({ strike: 2500, type: "C" }), S = mkInst({ strike: 3000, type: "C" });
     const r = quoteSpread({ dir: "up", long: { instrument: L, ticker: mkTicker({ ask: 233.7 }), side: "buy" }, short: { instrument: S, ticker: mkTicker({ bid: 58.3 }), side: "sell" }, K1: 2500, K2: 3000, width: 500 }, 1000);
@@ -72,11 +92,11 @@ describe("views", () => {
   const order = (direction: "buy" | "sell", filled: number, avgPrice: number, fee = 1, error: string | null = null): OrderOutcome => ({ instrument: "ETH-20261127-2500-C", direction, amount: 2, orderId: "x", status: "filled", filled, avgPrice, fee, fills: [], error });
   it("says what a sale brought back and what the trade won or lost", () => {
     const both = [order("buy", 2, 10), order("sell", 2, 50)]; // −20 −1 and +100 −1
-    expect(soldText(both, [-2, 2], { sum: 90, fees: true })).toBe("Sold. You got back $78.00. You lost $12.00 on this trade, fees included.");
-    expect(soldText(both, [-2, 2], { sum: 60, fees: false })).toBe("Sold. You got back $78.00. You made $18.00 on this trade, not counting the fees you paid to buy it.");
-    expect(soldText([order("buy", 2, 10)], [-2, 2], { sum: 90, fees: true })).toContain("Only part of it was sold. You still own the rest");
-    expect(soldText([order("sell", 1, 50)], [2], { sum: 90, fees: true })).toContain("Only part of it was sold");
-    expect(soldText([order("buy", 0, 0, 0, "no liquidity")], [-2, 2], { sum: 90, fees: true })).toBe("Nothing was sold: no liquidity. You still own the trade. Try again in a moment.");
+    expect(soldText(both, [-2, 2], 90)).toBe("Sold. You got back $78.00. You lost $12.00 on this trade, fees included.");
+    expect(soldText(both, [-2, 2], 60)).toBe("Sold. You got back $78.00. You made $18.00 on this trade, fees included.");
+    expect(soldText([order("buy", 2, 10)], [-2, 2], 90)).toContain("Only part of it was sold. You still own the rest");
+    expect(soldText([order("sell", 1, 50)], [2], 90)).toContain("Only part of it was sold");
+    expect(soldText([order("buy", 0, 0, 0, "no liquidity")], [-2, 2], 90)).toBe("Nothing was sold: no liquidity. You still own the trade. Try again in a moment.");
   });
   it("says what an undone trade cost, and never that a half trade is fine", () => {
     const r: SpreadResult = { status: "unwound", long: order("buy", 2, 50), short: null, unwind: order("sell", 2, 44), fees: 2, netDebit: 12, message: "" };

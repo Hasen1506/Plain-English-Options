@@ -1,7 +1,7 @@
 // DOM controller: wires the pure modules to the page.
 
 import { ASSETS, LEVERAGE_DEFAULT_CAP, LEVERAGE_STORAGE_KEY, LEVERAGE_UI_MAX, MAINNET_PHRASE, MAX_COST_STORAGE_KEY, NETWORKS, QUOTE_MAX_AGE_MS, SESSION_TTL_SEC, TICKER_REFRESH_MS, type Asset, type NetworkId } from "../config.ts";
-import { DeriveClient, DeriveRpcError, type Status } from "../net/client.ts";
+import { DeriveClient, DeriveRpcError, retryAfterMs, type Status } from "../net/client.ts";
 import { ensureChain, friendlyWalletError, walletSigner, type ActionSigner, type Eip1193 } from "../net/signer.ts";
 import { cancelOrder, closePosition, closeSpread, placeSpread, preTradeCheck, type PreTrade, type SpreadResult } from "../net/trader.ts";
 import { registerSessionKey, revokeSessionKey, sessionKeyUsable, sessionSigner, type SessionKeyHandle } from "../net/sessionKey.ts";
@@ -724,15 +724,16 @@ export function startApp(opts: AppOptions = {}) {
     port.querySelectorAll<HTMLButtonElement>("[data-close]").forEach(
       (b) =>
         (b.onclick = async () => {
-          const name = b.dataset.close!, p = sub()?.positions.find((x) => x.instrument === name);
-          if (!p || !orderSigner()) return;
+          const name = b.dataset.close!, all = sub()?.positions.find((x) => x.instrument === name);
+          if (!all || !orderSigner()) return;
+          const p = { ...all, amount: Math.sign(all.amount) * Math.min(Number(b.dataset.n), Math.abs(all.amount)) }; // the rest belongs to a spread
           if (!confirmMain("Sell this")) return;
           b.disabled = true;
           st(orderSigner()!.silent ? "Selling…" : "Say yes in your wallet to sell it");
           try {
             const { i, t } = await legData(name);
             const r = await closePosition(ctx(), i, t, p.amount);
-            st(soldText([r], [p.amount], p.amount > 0 ? { sum: p.amount * p.averagePrice, fees: false } : null));
+            st(soldText([r], [p.amount], p.amount > 0 ? p.amount * p.averagePrice : null));
           } catch (e) {
             st("Close failed: " + (e as Error).message);
           }
@@ -786,7 +787,11 @@ export function startApp(opts: AppOptions = {}) {
       (b) =>
         (b.onclick = async () => {
           const names = b.dataset.closeSpread!.split("|");
-          const ps = names.map((n) => sub()?.positions.find((x) => x.instrument === n));
+          // only this trade's share: another trade may use the same contract
+          const size = Number(b.dataset.n), ps = names.map((n, k) => {
+            const p = sub()?.positions.find((x) => x.instrument === n);
+            return p && { ...p, amount: (k ? -1 : 1) * Math.min(size, Math.abs(p.amount)) };
+          });
           if (ps.some((p) => !p) || !orderSigner()) return;
           if (!confirmMain("Sell this trade")) return;
           b.disabled = true;
@@ -794,7 +799,7 @@ export function startApp(opts: AppOptions = {}) {
           const plan = plans().find((p) => p.net === net && p.sub === W.sel && p.long === names[0] && p.short === names[1]);
           // the plan holds the exact price paid with fees, if the whole trade is still there
           const whole = plan && Math.abs(plan.n - ps[0]!.amount) < 1e-9;
-          const paid = whole ? { sum: plan.paid, fees: true } : { sum: ps.reduce((t, p) => t + p!.amount * p!.averagePrice, 0), fees: false };
+          const paid = whole ? plan.paid : ps.reduce((t, p) => t + p!.amount * p!.averagePrice, 0);
           try {
             const legs = await Promise.all(names.map(async (n, k) => ({ ...(await legData(n)), amount: ps[k]!.amount })));
             const out = await closeSpread(ctx(), legs.map((l) => ({ inst: l.i, ticker: l.t, amount: l.amount })));
@@ -1418,7 +1423,9 @@ export function startApp(opts: AppOptions = {}) {
     try {
       const r = await client.call<{ subaccount_ids?: number[] }>("private/get_subaccounts", { wallet: W.signer.owner });
       const ids = (r?.subaccount_ids ?? []).slice(0, 20);
-      const subs = (await Promise.all(ids.map((id) => client.call("private/get_subaccount", { subaccount_id: id }).then(parseSubaccount, () => null)))).filter(
+      // one that can't be read right now keeps its last known state instead of disappearing
+      const last = (id: number) => W.subs.find((s) => s.id === id) ?? null;
+      const subs = (await Promise.all(ids.map((id) => client.call("private/get_subaccount", { subaccount_id: id }).then((x) => parseSubaccount(x) ?? last(id), () => last(id))))).filter(
         (s): s is SubaccountInfo => s !== null,
       );
       if (g !== gen) return;
@@ -1444,7 +1451,9 @@ export function startApp(opts: AppOptions = {}) {
         if (!subs.some((s) => s.riskUniverse === ru)) void openDepositSheet("new"); // signed in, but nothing in this asset's universe yet
       }
     } catch (e) {
-      if (g === gen) flashErr(e);
+      // a busy or silent exchange is asked again later: it must not sign the user out
+      const passing = retryAfterMs(e) !== null || !(e instanceof DeriveRpcError);
+      if (g === gen && (first || W.st !== "on" || !passing)) flashErr(e);
     }
   }
   $("balBtn").onclick = (e) => {

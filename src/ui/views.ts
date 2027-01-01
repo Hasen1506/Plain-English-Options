@@ -126,7 +126,7 @@ export function reviewHtml(m: ReviewModel): string {
     `<div><dt>If prices move while you confirm</dt><dd>Never more than ${h(usd2(q.worstLoss))} (${slip}% worse), or nothing is bought</dd></div>` +
     (m.connected ? `<div><dt>Approved by</dt><dd id="signedBy">${m.oneTap ? "One-tap key (your wallet won’t ask)" : "Your wallet (it asks 3 times)"}</dd></div>` : "") +
     (m.preTrade?.valid ? `<div><dt>Derive’s check</dt><dd class="x-ok">Passed${m.preTrade.estFee !== null ? " · fee about " + h(usd2(m.preTrade.estFee)) : ""}</dd></div>` : "") +
-    `<div><dt>How it is sent</dt><dd>As two orders, one after the other. If the second fails, the first is sold back. Derive’s margin rules apply.</dd></div>`;
+    `<div><dt>How it is sent</dt><dd>As two orders, one after the other. Derive’s margin rules apply.</dd></div>`;
   return (
     `<div class="x-review">${left}<div class="x-rcol"><div class="x-card x-det-card"><dl class="x-rows">${rows}</dl>${m.preTrade && !m.preTrade.valid && !(m.balance !== null && m.balance < q.worstLoss) ? `<p class="x-warn">Derive would refuse this: ${h(m.preTrade.reason || "no reason given")}</p>` : ""}${noSubHint}` +
     `<details class="x-ctr" id="contracts"><summary>More details<i aria-hidden="true"></i></summary><dl class="x-rows x-rows--tight">${fine}</dl>` +
@@ -136,6 +136,7 @@ export function reviewHtml(m: ReviewModel): string {
     (m.mainnet
       ? `<div class="x-real" role="alert">This is real money. Type <b>REAL MONEY</b> to go on.<input id="realIn" autocomplete="off" spellcheck="false" aria-label="Type REAL MONEY to confirm"></div>`
       : "") +
+    `<p class="x-step" id="halfNote">The exchange handles this as two orders. Sometimes only the first goes through. The app then tries to sell it back at once, which costs extra. If nobody buys it, you own one option that cost about ${h(usd2(Number(q.longPrice) * Number(q.amount)))}, and you could lose all of that.</p>` +
     `<label class="x-agree"><input type="checkbox" id="agree"><span>I understand I can lose everything I pay: up to ${h(usd2(q.worstLoss))}. ${m.mainnet ? "This is real money." : "This is practice money."}</span></label>` +
     `<button type="button" class="x-buy x-confirm" id="confirm" disabled>Tick the box to continue</button><p class="x-step" id="step" role="status"></p>` +
     `</div></div>`
@@ -176,33 +177,55 @@ export function resultHtml(r: SpreadResult, ends: string): string {
   );
 }
 
-/** After selling: what came back and what the trade made or lost. paid is null when the app doesn't know it. */
-export function soldText(out: OrderOutcome[], wanted: number[], paid: { sum: number; fees: boolean } | null): string {
+/** After selling: what came back and what the trade made or lost. paid includes the opening fees, as Derive's average price does; null when unknown. */
+export function soldText(out: OrderOutcome[], wanted: number[], paid: number | null): string {
   const all = out.length === wanted.length && out.every((o, i) => Math.abs(o.filled - Math.abs(wanted[i]!)) < 1e-9);
   if (!out.some((o) => o.filled > 0)) return `Nothing was sold${out.find((o) => o.error)?.error ? ": " + out.find((o) => o.error)!.error : ". Nobody was buying at that price"}. You still own the trade. Try again in a moment.`;
   const back = out.reduce((s, o) => s + (o.direction === "sell" ? 1 : -1) * o.avgPrice * o.filled - o.fee, 0);
   if (!all) return "Only part of it was sold. You still own the rest. Try again in a moment.";
   const got = back >= 0 ? `You got back ${usd2(back)}.` : `Closing it cost ${usd2(-back)}.`;
-  if (!paid) return `Sold. ${got}`;
-  const pl = back - paid.sum;
-  return `Sold. ${got} You ${pl < 0 ? "lost" : "made"} ${usd2(Math.abs(pl))} on this trade${paid.fees ? ", fees included" : ", not counting the fees you paid to buy it"}.`;
+  if (paid === null) return `Sold. ${got}`;
+  const pl = back - paid;
+  return `Sold. ${got} You ${pl < 0 ? "lost" : "made"} ${usd2(Math.abs(pl))} on this trade, fees included.`;
 }
 
-/** Group positions into spreads (same expiry/type, one long one short, equal size). */
-export function pairSpreads(pos: Position[]): { pairs: [Position, Position][]; singles: Position[] } {
+const part = (p: Position, n: number): Position => {
+  const k = n / Math.abs(p.amount);
+  return k >= 1 - 1e-9 ? p : { ...p, amount: p.amount * k, unrealizedPnl: p.unrealizedPnl * k };
+};
+const family = (p: Position) => p.instrument.replace(/-[\d_.]+-([CP])$/, "-$1");
+
+/**
+ * Group positions into spreads: same expiry and type, one bought, one sold. Two trades can share
+ * a contract, and the account then shows one combined amount, so a position may be split:
+ * first the way the plans say, then equal sizes, then whatever still matches.
+ */
+export function pairSpreads(pos: Position[], plans: Pick<Plan, "long" | "short" | "n">[] = []): { pairs: [Position, Position][]; singles: Position[] } {
   const left = [...pos];
   const pairs: [Position, Position][] = [];
-  for (let i = 0; i < left.length; i++) {
-    const a = left[i]!;
-    const pre = a.instrument.replace(/-[\d_.]+-([CP])$/, "-$1");
-    const j = left.findIndex((b, k) => k !== i && b.instrument.replace(/-[\d_.]+-([CP])$/, "-$1") === pre && Math.abs(b.amount + a.amount) < 1e-9 && a.amount > 0);
-    if (a.amount > 0 && j >= 0) {
-      pairs.push([a, left[j]!]);
-      left.splice(Math.max(i, j), 1);
-      left.splice(Math.min(i, j), 1);
-      i = -1;
+  const take = (a: Position, b: Position, n: number) => {
+    pairs.push([part(a, n), part(b, n)]);
+    for (const p of [a, b]) {
+      const i = left.indexOf(p), rest = Math.abs(p.amount) - n;
+      if (rest > 1e-9) left[i] = part(p, rest);
+      else left.splice(i, 1);
     }
+  };
+  for (const p of plans) {
+    const a = left.find((x) => x.instrument === p.long && x.amount > 0), b = left.find((x) => x.instrument === p.short && x.amount < 0);
+    if (a && b) take(a, b, Math.min(p.n, a.amount, -b.amount));
   }
+  for (const same of [true, false])
+    for (let found = true; found; ) {
+      found = false;
+      for (const a of left) {
+        const b = a.amount > 0 ? left.find((x) => x.amount < 0 && family(x) === family(a) && (!same || Math.abs(x.amount + a.amount) < 1e-9)) : undefined;
+        if (!b) continue;
+        take(a, b, Math.min(a.amount, -b.amount));
+        found = true;
+        break;
+      }
+    }
   return { pairs, singles: left };
 }
 
@@ -236,7 +259,7 @@ export function describeOption(name: string): { asset: string; date: string; str
 const limits = (a: Position, b: Position, da: ReturnType<typeof describeOption>, db: ReturnType<typeof describeOption>): string => {
   if (!da || !db) return "";
   const paid = a.amount * (a.averagePrice - b.averagePrice), most = a.amount * Math.abs(da.strike - db.strike) - paid;
-  return paid > 0 && most > 0 ? `<p class="x-step">Before fees, this can lose at most ${h(usd2(paid))} and make at most ${h(usd2(most))}.</p>` : "";
+  return paid > 0 && most > 0 ? `<p class="x-step">With the fees you paid, this can lose at most ${h(usd2(paid))} and make at most ${h(usd2(most))}.</p>` : "";
 };
 
 /** What the user planned, on the position's own card. */
@@ -264,20 +287,20 @@ export function alertHtml(hits: Plan[], unchecked: number): string {
 export function portfolioHtml(sub: SubaccountInfo | null, netName: string, connected: boolean, o: { mainnet?: boolean; maxCost?: number | null; leverageCap?: number; leverageMax?: number; hasPositions?: boolean; plans?: Plan[]; advanced?: boolean } = {}): string {
   if (!connected) return connectEmptyHtml("portfolio");
   if (!sub) return `<div class="x-card"><h2>Your trades</h2><p class="x-empty">Nothing here yet.</p></div>`;
-  const { pairs, singles } = pairSpreads(sub.positions);
+  const { pairs, singles } = pairSpreads(sub.positions, o.plans);
   const pnlB = (v: number) => `<b class="${v < 0 ? "x-dn" : "x-up"}">${h(v < 0 ? usd2(v) : "+" + usd2(v))}</b>`;
   const leg = (p: Position) =>
-    `<div class="x-leg" data-leg><span><span class="x-mono">${h(p.instrument)}</span><small>${p.amount > 0 ? "Bought" : "Sold"} ${Math.abs(p.amount)} at ${h(usd2(p.averagePrice))} · now ${h(usd2(p.markPrice))}</small></span>${pnlB(p.unrealizedPnl)}</div>`;
+    `<div class="x-leg" data-leg><span><span class="x-mono">${h(p.instrument)}</span><small>${p.amount > 0 ? "Bought" : "Sold"} ${+Math.abs(p.amount).toFixed(6)} at ${h(usd2(p.averagePrice))} · now ${h(usd2(p.markPrice))}</small></span>${pnlB(p.unrealizedPnl)}</div>`;
   const spreadCard = ([a, b]: [Position, Position]) => {
     const da = describeOption(a.instrument), db = describeOption(b.instrument);
     const name = da && db ? `${h(da.asset)} ${da.strike < db.strike ? "goes up" : "goes down"} to ${h(price(db.strike))}` : "Your trade";
     const pl = a.unrealizedPnl + b.unrealizedPnl;
-    return `<article class="x-pos"><header><span><b>${name}</b><small>${da ? "Ends " + h(endsAt(a.instrument)) : ""}</small></span>${pnlB(pl)}</header>${limits(a, b, da, db)}${planLine(o.plans?.find((p) => p.long === a.instrument && p.short === b.instrument))}<div class="x-pos__acts"><button type="button" class="x-edit x-small" data-close-spread="${h(a.instrument)}|${h(b.instrument)}">Sell it now</button></div><details class="x-ctr" data-keep="${h(a.instrument)}"><summary>More details<i aria-hidden="true"></i></summary>${leg(a)}${leg(b)}</details></article>`;
+    return `<article class="x-pos"><header><span><b>${name}</b><small>${da ? "Ends " + h(endsAt(a.instrument)) : ""}</small></span>${pnlB(pl)}</header>${limits(a, b, da, db)}${planLine(o.plans?.find((p) => p.long === a.instrument && p.short === b.instrument))}<div class="x-pos__acts"><button type="button" class="x-edit x-small" data-close-spread="${h(a.instrument)}|${h(b.instrument)}" data-n="${a.amount}">Sell it now</button></div><details class="x-ctr" data-keep="${h(a.instrument)}|${h(b.instrument)}"><summary>More details<i aria-hidden="true"></i></summary>${leg(a)}${leg(b)}</details></article>`;
   };
   const singleCard = (p: Position) => {
     const d = describeOption(p.instrument);
     const name = d ? `${h(d.asset)} ${h(price(d.strike))} ${d.type === "C" ? "call" : "put"}` : h(p.instrument);
-    return `<article class="x-pos"><header><span><b>${name}</b><small>${d ? "Ends " + h(endsAt(p.instrument)) : ""}</small></span>${pnlB(p.unrealizedPnl)}</header>${leg(p)}<div class="x-pos__acts"><button type="button" class="x-edit x-small" data-close="${h(p.instrument)}">${p.amount > 0 ? "Sell it now" : "Buy it back"}</button></div></article>`;
+    return `<article class="x-pos"><header><span><b>${name}</b><small>${d ? "Ends " + h(endsAt(p.instrument)) : ""}</small></span>${pnlB(p.unrealizedPnl)}</header>${leg(p)}<div class="x-pos__acts"><button type="button" class="x-edit x-small" data-close="${h(p.instrument)}" data-n="${Math.abs(p.amount)}">${p.amount > 0 ? "Sell it now" : "Buy it back"}</button></div></article>`;
   };
   const rows = pairs.map(spreadCard).join("") + singles.map(singleCard).join("");
   const orders = sub.openOrders.length
@@ -316,13 +339,14 @@ function tradeName(long: string, short: string): string {
 export function historyHtml(m: { connected: boolean; netName: string; subId: number | null; spreads: ClosedSpread[]; closedSingles: LegSummary[]; trades: TradeRow[]; orders: OrderRow[]; loading: boolean; error: string | null; note?: string | null }): string {
   if (!m.connected) return connectEmptyHtml("history");
   if (m.subId === null) return `<div class="x-card"><h2>History</h2><p class="x-empty">Nothing here yet.</p></div>`;
-  const total = m.spreads.reduce((s, x) => s + x.pnl, 0);
+  const total = [...m.spreads, ...m.closedSingles].reduce((s, x) => s + x.pnl, 0); // halves that were sold back count too
   const spreads = m.spreads.length
     ? `<table class="x-tbl" id="closedSpreads"><thead><tr><th>Trade</th><th>Size</th><th>Ended</th><th>Fees</th><th>Won or lost</th></tr></thead><tbody>${m.spreads
         .map((s) => `<tr><td>${h(tradeName(s.long.instrument, s.short.instrument))}</td><td class="n">${+s.size.toFixed(6)}</td><td>${h(when(s.closedAt))}${s.heldToEnd ? "<br><small>Held to the end</small>" : ""}</td><td class="n">${h(usd2(s.fees))}</td><td class="n ${pnlCls(s.pnl)}">${h(usd2(s.pnl))}</td></tr>`)
-        .join("")}</tbody></table><p class="x-step" id="pnlTotal">${total < 0 ? "Lost" : "Made"} in total: <b class="${pnlCls(total)}">${h(usd2(total))}</b> (after fees)</p>`
+        .join("")}</tbody></table>`
     : `<p class="x-empty">No finished trades yet.</p>`;
   const singles = m.closedSingles.length ? `<p class="x-step">Single options: ${m.closedSingles.map((l) => `${h(l.instrument)} ${h(usd2(l.pnl))}`).join(" · ")}</p>` : "";
+  const sum = m.spreads.length || m.closedSingles.length ? `<p class="x-step" id="pnlTotal">${total < 0 ? "Lost" : "Made"} in total: <b class="${pnlCls(total)}">${h(usd2(total))}</b> (after fees)</p>` : "";
   const trades = m.trades.length
     ? `<table class="x-tbl" id="trades"><thead><tr><th>Time</th><th>Instrument</th><th>Side</th><th>Price</th><th>Fee</th></tr></thead><tbody>${m.trades
         .slice(0, 50)
@@ -336,7 +360,7 @@ export function historyHtml(m: { connected: boolean; netName: string; subId: num
         .join("")}</tbody></table>`
     : `<p class="x-empty">No orders.</p>`;
   return (
-    `<div class="x-card"><h2>Finished trades</h2>${m.loading ? '<p class="x-step">Loading…</p>' : ""}${m.error ? `<p class="x-warn">${h(m.error)}</p>` : ""}${spreads}${singles}${m.note ? `<p class="x-step" id="histNote">${h(m.note)}</p>` : ""}</div>` +
+    `<div class="x-card"><h2>Finished trades</h2>${m.loading ? '<p class="x-step">Loading…</p>' : ""}${m.error ? `<p class="x-warn">${h(m.error)}</p>` : ""}${spreads}${singles}${sum}<p class="x-step">A trade you just closed can take about 20 seconds to show here.</p>${m.note ? `<p class="x-step" id="histNote">${h(m.note)}</p>` : ""}</div>` +
     (m.trades.length || m.orders.length ? `<details class="x-card x-ctr" data-keep="orders"><summary>Every order<i aria-hidden="true"></i></summary><h2>Bought and sold</h2><div class="x-scroll">${trades}</div><h2>Orders</h2><div class="x-scroll">${orders}</div></details>` : "")
   );
 }
