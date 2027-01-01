@@ -31,7 +31,7 @@ The looks talk to an exchange only through the `FindMarket` interface in `src/st
 "Find me a trade" can also price the same idea on **Deribit** and **Delta Exchange India** (`src/venues/options/`). Neither can sign in or place an order, and nothing connects to them until they are picked.
 
 - **Deribit:** public WebSocket, USDC-settled options only. The coin-settled ones pay in the coin, so their dollar loss has no fixed limit. Deribit's own [restricted list](https://support.deribit.com/hc/en-us/articles/25944487427741-Restricted-Jurisdictions) does not name India (checked 2027-01-01). Its terms allow market data for personal use only.
-- **Delta Exchange India:** public REST API, which allows calls from web pages. ETH and BTC. Trading fees come from its API, plus 18% GST. **Assumed:** the fee at expiry equals the trading fee, because its help pages do not give the rate.
+- **Delta Exchange India:** public REST API, which allows calls from web pages. ETH and BTC. Trading fees come from its API, plus 18% GST. The fee at expiry uses the same rate and ceiling, per its [help page](https://www.delta.exchange/support/solutions/articles/80001177872-what-is-the-settlement-fee-).
 - Both take a fee from options that pay out at the end. It is included in "most you can make" and the break-even.
 - `scripts/record-option-feeds.ts` records the fixture used by the tests.
 

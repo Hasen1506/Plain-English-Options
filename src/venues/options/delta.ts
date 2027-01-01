@@ -117,7 +117,7 @@ export function createDeltaFeed(now: () => number, changed: () => void): OptionF
     },
     prices: (coin, key) => book[`${coin}|${key}`] ?? null,
     link: () => link,
-    // Delta's help pages confirm a fee at the end but not its rate; assumed equal to the trading fee
+    // same rate and ceiling as the trading fee, per Delta's help page "What is the Settlement Fee?"
     endFee: (x, payout) => {
       const i = Object.values(ins)[0]?.[0];
       return i ? Math.min(i.takerFeeRate * x, i.markFeeCap * payout) : 0;
