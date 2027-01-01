@@ -15,6 +15,8 @@ export interface BuilderState {
   target: number | null; // null until the first live price arrives
   expiryKey: string | null;
   open: Pop | null;
+  /** Set by "Find me a trade": size by the most the user can lose instead of by `amount`. */
+  risk?: number | null;
 }
 
 export type Action =
@@ -25,6 +27,7 @@ export type Action =
   | { type: "expiry"; key: string }
   | { type: "expiries"; list: { key: string; days: number }[] }
   | { type: "spot"; spot: number }
+  | { type: "find"; asset: Asset; dir: Direction; target: number | null; expiryKey: string | null; risk: number | null }
   | { type: "open"; pop: Pop }
   | { type: "close" };
 
@@ -76,6 +79,8 @@ export function reduce(s: BuilderState, a: Action): BuilderState {
     case "spot":
       if (s.target !== null) return s;
       return { ...s, target: autoTarget(a.spot, s.dir) };
+    case "find":
+      return { ...s, asset: a.asset, dir: a.dir, target: a.target ?? (a.asset === s.asset ? s.target : null), expiryKey: a.expiryKey ?? (a.asset === s.asset ? s.expiryKey : null), risk: a.risk, open: null };
     case "open":
       return { ...s, open: s.open === a.pop ? null : a.pop };
     case "close":
@@ -104,6 +109,10 @@ export interface QuoteResult {
   quote: SpreadQuote | null;
   fail: SelectFail | QuoteFail | "no-data" | null;
   probability: number | null;
+  /** Risk-sized quotes: what the exchange minimum could cost, when the user's limit is below it. */
+  smallest?: number;
+  /** Risk-sized quotes: the book had less for sale than the user's limit would buy. */
+  bookLimited?: boolean;
 }
 
 export function sentence(s: BuilderState, spot: number | null, dateShort: string | null, q: QuoteResult): SentenceView {

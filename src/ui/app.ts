@@ -33,12 +33,15 @@ import {
   type Ticker,
 } from "../lib/ticker.ts";
 import { initialState, reduce, sentence, type Action, type BuilderState, type Pop, type QuoteResult } from "../lib/state.ts";
-import { expiriesFor, liveQuote, probabilityFor, spotOf } from "../lib/market.ts";
+import { expiriesFor, liveQuote, pickTargets, probabilityFor, smileFor, spotOf, targetsFor } from "../lib/market.ts";
 import { confirmState } from "../lib/guards.ts";
 import { escapeHtml as h, money, pct, price, signedMoney, usd2, type ExpiryLabel } from "../lib/format.ts";
-import { chartSvg, ringHtml, depositSheetHtml, historyHtml, oneTapHtml, planHtml, portfolioHtml, resultHtml, reviewHtml, withdrawSheetHtml } from "./views.ts";
+import { createShell, type FindMarket } from "../start/shell.ts";
+import { profitAt } from "../lib/payoff.ts";
+import { yearsUntil } from "../lib/pricing.ts";
+import { chartSvg, ringHtml, specOf, depositSheetHtml, historyHtml, oneTapHtml, planHtml, portfolioHtml, resultHtml, reviewHtml, withdrawSheetHtml } from "./views.ts";
 
-type View = "build" | "review" | "done" | "portfolio" | "history" | "perps";
+type View = "start" | "build" | "review" | "done" | "portfolio" | "history" | "perps";
 type WalletSt = "none" | "busy" | "on" | "reconnect" | "err" | "nosub" | "noaccount";
 
 interface TkEntry {
@@ -68,7 +71,9 @@ export function startApp(opts: AppOptions = {}) {
   let client: DeriveClient;
   let wsStatus: Status = "connecting";
   let S: BuilderState = initialState("ETH");
-  let view: View = "build";
+  let view: View = "start";
+  let orderFrom: "start" | "build" = "build"; // where Edit goes back to
+  let lookedAtReal = false; // the start screen switched to real prices by itself
   let gen = 0;
 
   const currencies: Record<string, CurrencyInfo> = {};
@@ -535,7 +540,7 @@ export function startApp(opts: AppOptions = {}) {
     const q = quote(), ex = curExpiry();
     if (!q.quote || !ex || !S.target) {
       rv.innerHTML = `<div class="x-card"><p class="x-empty">This quote is no longer available.</p><button type="button" class="x-edit" id="edit">Back</button></div>`;
-      $("edit").onclick = () => showView("build");
+      $("edit").onclick = () => showView(orderFrom);
       return;
     }
     const focusId = document.activeElement && rv.contains(document.activeElement) ? document.activeElement.id : null;
@@ -585,7 +590,7 @@ export function startApp(opts: AppOptions = {}) {
         renderReview();
       };
     }
-    $("edit").onclick = () => showView("build");
+    $("edit").onclick = () => showView(orderFrom);
     $<HTMLButtonElement>("confirm").onclick = () => void doConfirm();
     const chk = document.getElementById("checkOrder") as HTMLButtonElement | null;
     if (chk) chk.onclick = () => void doCheckOrder();
@@ -727,7 +732,7 @@ export function startApp(opts: AppOptions = {}) {
   function showResult(res: SpreadResult) {
     $("done").innerHTML = resultHtml(res, NETWORKS[net].name);
     showView("done");
-    $("again").onclick = () => showView("build");
+    $("again").onclick = () => showView(orderFrom);
     $("toPort").onclick = () => showView("portfolio");
   }
 
@@ -978,7 +983,21 @@ export function startApp(opts: AppOptions = {}) {
   // ---------- views ----------
   function showView(v: View) {
     closePop();
+    // the older screens always start on the practice network unless the user switched themselves
+    if (view === "start" && v !== "start" && lookedAtReal) {
+      lookedAtReal = false;
+      view = v;
+      setNet("testnet");
+    }
     view = v;
+    $("start").hidden = v !== "start";
+    renderBal();
+    $("homeBtn").hidden = v === "start";
+    if (v === "start" || v === "build") orderFrom = v;
+    if (v === "start") shell.render();
+    else shell.hide();
+    // the sentence screen sizes by what you want to make, the start screen by what you can lose
+    if (v === "build" && S.risk != null) S = { ...S, risk: null };
     builder.hidden = v !== "build";
     rv.hidden = v !== "review";
     $("done").hidden = v !== "done";
@@ -988,7 +1007,7 @@ export function startApp(opts: AppOptions = {}) {
     if (v === "perps") perps.show();
     else perps.hide();
     $("buy").hidden = $("dockSep").hidden = v !== "build";
-    document.querySelectorAll<HTMLElement>(".x-ic").forEach((b) => b.classList.toggle("is-on", b.dataset.view === (v === "portfolio" || v === "history" || v === "perps" ? v : "build")));
+    document.querySelectorAll<HTMLElement>(".x-ic").forEach((b) => b.classList.toggle("is-on", v !== "start" && b.dataset.view === (v === "portfolio" || v === "history" || v === "perps" ? v : "build")));
     if (cdTimer && v !== "review") {
       clearInterval(cdTimer);
       cdTimer = null;
@@ -1014,10 +1033,15 @@ export function startApp(opts: AppOptions = {}) {
     window.scrollTo(0, 0);
   }
   function refresh() {
-    if (view === "build") renderBuilder();
+    if (view === "start") shell.render();
+    else if (view === "build") renderBuilder();
     else if (view === "review" && !R.busy && (curTk()?.at ?? 0) !== rvAt) renderReview();
     else if (view === "review") setConfirm();
   }
+  $("homeBtn").onclick = () => {
+    showView("start");
+    shell.home();
+  };
   $("buy").onclick = (e) => {
     e.stopPropagation();
     if (quote().quote) showView("review");
@@ -1035,12 +1059,14 @@ export function startApp(opts: AppOptions = {}) {
   const isMain = () => net === "mainnet";
   function renderBal() {
     const s = sub();
+    // just looking at real prices from the start screen puts no money at stake
+    const looking = view === "start" && lookedAtReal && W.st === "none";
     const t: Record<WalletSt, string> = { none: "Connect wallet", busy: "Signing in…", reconnect: "Reconnect wallet", nosub: "No Derive subaccount on this network", noaccount: "Open a Derive account", err: W.msg, on: "" };
     $("bal").textContent = W.st === "on" ? (s ? usd2(s.value) : "Pick a subaccount") : t[W.st];
     const tap = W.session && sessionKeyUsable(W.session.expirySec, now()) ? " · one-tap" : "";
-    $("balNet").innerHTML = W.st === "on" && s ? `${h(NETWORKS[net].name)} · #${s.id}${s.riskUniverse !== null ? " · RU" + s.riskUniverse : ""}${tap}${isMain() ? '<span class="x-chip-real">REAL MONEY</span>' : ""}` : isMain() ? '<span class="x-chip-real">REAL MONEY</span>' : "";
+    $("balNet").innerHTML = W.st === "on" && s ? `${h(NETWORKS[net].name)} · #${s.id}${s.riskUniverse !== null ? " · RU" + s.riskUniverse : ""}${tap}${isMain() ? '<span class="x-chip-real">REAL MONEY</span>' : ""}` : isMain() && !looking ? '<span class="x-chip-real">REAL MONEY</span>' : "";
     $("balBtn").setAttribute("aria-label", W.st === "on" && s ? `Derive balance ${usd2(s.value)}, ${NETWORKS[net].name} subaccount ${s.id}${isMain() ? ", real money" : ""}` : ($("bal").textContent ?? ""));
-    document.body.classList.toggle("is-mainnet", isMain());
+    document.body.classList.toggle("is-mainnet", isMain() && !looking);
   }
   function forgetSession() {
     W.session = null; // the private key is dropped with the object
@@ -1115,7 +1141,7 @@ export function startApp(opts: AppOptions = {}) {
         W.account = "";
         renderBal();
         toast("Wallet account changed · connect again");
-        if (view !== "build") showView("build");
+        if (view !== "build" && view !== "start") showView("build");
       }
     });
   }
@@ -1560,6 +1586,7 @@ export function startApp(opts: AppOptions = {}) {
     client.connect();
   }
   function setNet(n: NetworkId) {
+    lookedAtReal = false; // a deliberate choice, until the start screen says otherwise
     if (n === net) {
       if (S.expiryKey) fetchTk(S.asset, S.expiryKey, true);
       toast(`Already on ${NETWORKS[n].name} · quotes refreshed`);
@@ -1593,6 +1620,7 @@ export function startApp(opts: AppOptions = {}) {
     portTriggers = [];
     portTrigSub = null;
     if (view === "perps") perps.walletChanged();
+    else if (view === "start") shell.render();
     else if (view !== "build") showView("build");
     else renderBuilder();
   }
@@ -1617,6 +1645,7 @@ export function startApp(opts: AppOptions = {}) {
   setInterval(() => {
     perps.tick();
     renderLive();
+    if (view === "start") shell.render();
     if (S.expiryKey && wsStatus === "open") fetchTk(S.asset, S.expiryKey);
     if (view === "review") setConfirm();
   }, 1000);
@@ -1679,9 +1708,61 @@ export function startApp(opts: AppOptions = {}) {
   const perps = createPerps({ venues, now, settings: () => settings, toast });
   venueChanged = () => perps.venueChanged();
 
+  // ---------- start screen ----------
+  // Real prices are look-only here: orders from this screen go to the practice network.
+  const market: FindMarket = {
+    coins: () => ASSETS.filter((a) => !instLoaded[a] || (inst[a]?.length ?? 0) > 0).map((id) => ({ id, price: spotFor(id) })),
+    enter: () => {
+      if (W.st === "none") market.setReal(true); // switching networks signs the wallet out, so not when one is connected
+    },
+    real: () => net === "mainnet",
+    setReal: (real) => {
+      if (real === (net === "mainnet")) return;
+      setNet(real ? "mainnet" : "testnet");
+      lookedAtReal = real;
+      renderBal();
+    },
+    status: () => {
+      const e = curTk(), where = net === "mainnet" ? "real prices" : "practice prices";
+      if (wsStatus !== "open") return { ok: false, text: wsStatus === "connecting" ? "Connecting to Derive…" : "Can’t reach Derive. Trying again…" };
+      if (instLoaded[S.asset] && !expiries().length) return { ok: false, text: `Derive has no ${S.asset} options on sale here right now` };
+      if (!e || !Object.keys(e.tk).length) return { ok: false, text: e?.failed ? "No prices for this date. Trying again…" : "Getting live prices…" };
+      const s = Math.max(0, Math.round((now() - e.at) / 1000));
+      return s * 1000 > QUOTE_MAX_AGE_MS ? { ok: false, text: "These prices are old. Getting new ones…" } : { ok: true, text: `Derive ${where}, ${s}s ago` };
+    },
+    spot: () => spotFor(S.asset),
+    expiries,
+    targets: (dir, key) => {
+      const e = TK[tkKey(S.asset, key)], sp = e ? spotOf(e.tk).spot : null;
+      return e && sp ? targetsFor(inst[S.asset] ?? [], e.tk, sp, dir, key, now()) : [];
+    },
+    picks: (dir, key) => {
+      const e = TK[tkKey(S.asset, key)], sp = e ? spotOf(e.tk).spot : null, ex = expiries().find((x) => x.key === key);
+      if (!e || !sp || !ex) return [];
+      return pickTargets(market.targets(dir, key), smileFor(inst[S.asset] ?? [], e.tk, key, dir === "up" ? "C" : "P"), sp, dir, yearsUntil(ex.expiryMs, now()));
+    },
+    want: (w) => {
+      const asset = ASSETS.find((a) => a === w.coin) ?? "ETH";
+      const same = S.asset === asset && S.dir === w.dir && S.risk === w.risk && (w.target === null || S.target === w.target) && (w.expiryKey === null || S.expiryKey === w.expiryKey);
+      if (!same) dispatch({ type: "find", asset, dir: w.dir, target: w.target, expiryKey: w.expiryKey, risk: w.risk });
+    },
+    answer: () => {
+      const e = curTk(), stale = !e || !e.at || now() - e.at > QUOTE_MAX_AGE_MS;
+      const q = stale ? null : quote();
+      if (!q?.quote) return { quote: null, fail: q?.fail ?? "no-data", smallest: q?.smallest, profitAt: null };
+      const spec = specOf(q.quote);
+      return { quote: q.quote, fail: null, bookLimited: q.bookLimited, profitAt: (x) => profitAt(spec, x) };
+    },
+    review: () => {
+      if (net === "testnet" && quote().quote) showView("review");
+    },
+  };
+  const shell = createShell({ root: $("start"), market, storage, openOld: () => showView("build") });
+
   connect();
   renderBal();
   renderBuilder();
+  showView("start");
 
   // test hook: lets e2e read state without scraping
   (window as unknown as { __peo?: unknown }).__peo = { state: () => ({ S, net, view, wallet: { st: W.st, sel: W.sel, oneTap: !!W.session, sessionKey: W.session?.address ?? null, scopes: W.session?.scopes ?? [] }, q: quote(), maxCost: settings.maxCost, leverageCap: settings.leverageCap, perps: perps.state() }) };

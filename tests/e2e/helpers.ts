@@ -14,6 +14,8 @@ export interface WalletOpts {
   wallet?: boolean;
   /** "metamask-mobile": lowercase accounts, Sepolia unknown until added (4902 nested in -32603), hex-only personal_sign, strict typed data */
   flavour?: "desktop" | "metamask-mobile";
+  /** Stay on the start screen instead of opening the older sentence screen. */
+  start?: boolean;
   usdc?: number; // wallet USDC balance (6 decimals)
 }
 
@@ -30,6 +32,7 @@ export async function openApp(page: Page, scenario = "default", opts: WalletOpts
   await page.route(/iris-api(-sandbox)?\.circle\.com/, (r) => r.fulfill({ status: 200, contentType: "application/json", headers: { "access-control-allow-origin": "*" }, body: JSON.stringify([{ finalityThreshold: 1000, minimumFee: 0, forwardFee: { low: 200000, med: 200000, high: 200000 } }, { finalityThreshold: 2000, minimumFee: 0, forwardFee: { low: 200000, med: 200000, high: 200000 } }]) }));
   await page.goto(`/?ws=${encodeURIComponent(ws)}&hl=${encodeURIComponent(hl)}&vr=${encodeURIComponent(vr)}`);
   await expect(page.locator("#liveTxt")).toContainText("Live · Derive testnet", { timeout: 15_000 });
+  if (!opts.start) await page.locator("#start [data-do=old]").click();
   return { sid, wallet: w, mock: (method: string, params: object = {}) => mockCall(sid, scenario, method, params, w?.address) };
 }
 

@@ -16,6 +16,16 @@ It shows the size, expected entry, liquidation price, fees, funding (per hour an
 
 Concept: the @rightclcksaveas video. Not financial advice.
 
+## The start screen
+
+`src/start/` is one app with two modes, drawn in four looks (Sentence, Questions, Ladder, Receipt). The look is remembered in the browser.
+
+- **Find me a trade**: pick a coin (ETH, BTC, SOL and the others with Derive options), up or down, a date, a price and the most you can lose. Dates and prices are the contracts listed right then, priced from the live book. The size is the largest whose **worst case** (fees and the 2% price cap included) stays within your limit and within what is for sale (`quoteForRisk` in `src/lib/spread.ts`). It opens on real (mainnet) prices, which are look-only; "Try it with practice money" prices the same idea on testnet and goes on to the normal review screen.
+- **Check my trade**: arithmetic on numbers you type for buying one Nifty or Bank Nifty option: most you can lose, costs, break-even (`src/start/charges.ts`, NSE charges from Zerodha's list, checked December 2026). No prices, picks or verdicts.
+- **`check.html`** is the public page: Check my trade only. It contains no network, wallet or order code, which `tests/unit/start.test.ts` and `tests/e2e/start.spec.ts` check.
+
+The looks talk to an exchange only through the `FindMarket` interface in `src/start/shell.ts`. The older sentence screen, perps, portfolio and history are unchanged and still reachable.
+
 ## How the sentence becomes a trade
 
 | Sentence | Spread | Long leg (bought) | Short leg (sold) |
@@ -193,6 +203,7 @@ src/
   lib/perp.ts          perp parsers, sizing, fees, funding, liquidation, the order builder
   lib/perpHistory.ts   perp realised P&L (average cost), fees, funding
   venues/              PerpVenue interface, the Derive adapter, hyperliquid/ (client, signing, msgpack, orders, rules, parse, deposit)
+  start/               the start screen: two modes, four looks; check.html uses only this
   ui/                  DOM controller and HTML views
 tests/                 unit, diff, e2e, live, mock server, recorded fixtures
 ```

@@ -1,4 +1,5 @@
 import "./styles.css";
+import "./start/start.css";
 import { startApp } from "./ui/app.ts";
 
 // A WebSocket override is honoured only in the e2e build (VITE_E2E=1), never in
