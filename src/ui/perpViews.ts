@@ -189,10 +189,12 @@ export function perpPositionsHtml(m: PerpPortfolioModel): string {
       `<td class="x-acts"><button type="button" class="x-edit x-small" data-perp-close="${h(p.instrument)}">Close</button><button type="button" class="x-edit x-small" data-perp-half="${h(p.instrument)}">Close ½</button><button type="button" class="x-edit x-small" data-perp-flip="${h(p.instrument)}">Flip</button></td></tr>`
     );
   };
+  // when one of the pair closes the position, the exchange keeps the other one waiting
+  const loose = [...new Set(m.triggers.map((t) => t.instrument))].filter((n) => !perps.some((p) => p.instrument === n));
   const trig = m.triggers.length
     ? `<table class="x-tbl" id="perpTriggers"><thead><tr><th>Take-profit / stop-loss</th><th>Side</th><th>Trigger (mark)</th><th></th></tr></thead><tbody>${m.triggers
         .map((t) => `<tr><td><span class="x-mono">${h(t.instrument)}</span> ${h(t.triggerType === "takeprofit" ? "take-profit" : t.triggerType === "stoploss" ? "stop-loss" : t.triggerType)}</td><td>${h(t.direction)} ${t.amount}</td><td class="n">${h(perpPrice(t.triggerPrice))}</td><td><button type="button" class="x-edit x-small" data-cancel-trigger="${h(t.orderId)}">Cancel</button></td></tr>`)
-        .join("")}</tbody></table>`
+        .join("")}</tbody></table>${loose.length ? `<p class="x-warn" id="looseTriggers">Left over from a trade that is closed: ${loose.map(h).join(", ")}. Cancel it, or it can close your next ${loose.length === 1 ? "trade there" : "trades there"} at the old price.</p>` : ""}`
     : "";
   return (
     `<div class="x-card" id="perpPortfolio"><h2>${h(m.title ?? `Perpetuals · #${m.sub.id}`)}</h2>` +

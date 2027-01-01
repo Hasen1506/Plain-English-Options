@@ -46,6 +46,24 @@ describe("history parsing", () => {
     expect(open.map((l) => l.net)).toEqual([0.5, -0.5]);
   });
 
+  it("two spreads that share a contract stay two rows, with Derive's own numbers", () => {
+    // practice account, 2027-01-01: 1600/1700 x 0.94 and 1600/1800 x 0.60, sold one after the other
+    const [A, B, C] = ["ETH-20270129-1600-C", "ETH-20270129-1700-C", "ETH-20270129-1800-C"];
+    const t = (instrument: string, direction: "buy" | "sell", amount: number, price: number, i: number) => tr({ instrument, direction, amount, price }, i);
+    const open = [t(A, "buy", 0.94, 118.3, 0), t(B, "sell", 0.94, 70, 1), t(A, "buy", 0.6, 118.4, 2), t(C, "sell", 0.6, 40, 3)];
+    const closed = [t(B, "buy", 0.94, 74, 4), t(A, "sell", 0.94, 114, 5), t(C, "buy", 0.6, 44, 6), t(A, "sell", 0.6, 114, 7)];
+    const r = closedSpreads([...open, ...closed]);
+    expect(r.closedSingles).toEqual([]);
+    expect(r.spreads.map((s) => [s.short.instrument, +s.size.toFixed(6), +s.pnl.toFixed(4)])).toEqual([[C, 0.6, -5.04], [B, 0.94, -7.802]]);
+    // held to the end instead: one payout for the combined amount
+    const end = settledAsTrades(open, [{ instrument: A, amount: 1.54, value: 154, expiry: 9e6 }, { instrument: B, amount: -0.94, value: 0, expiry: 9e6 }, { instrument: C, amount: -0.6, value: 0, expiry: 9e6 }]);
+    expect(end.unknown).toEqual([]);
+    const held = closedSpreads([...open, ...end.closing]);
+    expect(held.closedSingles).toEqual([]);
+    expect(held.spreads).toHaveLength(2);
+    expect(held.spreads.every((s) => s.heldToEnd)).toBe(true);
+  });
+
   it("legs that are still open are not counted as closed", () => {
     const { spreads, open } = closedSpreads([tr({ instrument: "A-20261016-1-C", direction: "buy", price: 1, amount: 1 }, 0), tr({ instrument: "A-20261016-2-C", direction: "sell", price: 0.5, amount: 1 }, 1)]);
     expect(spreads).toEqual([]);
