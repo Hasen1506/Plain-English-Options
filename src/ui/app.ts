@@ -1,14 +1,14 @@
 // DOM controller: wires the pure modules to the page.
 
 import { ASSETS, LEVERAGE_DEFAULT_CAP, LEVERAGE_STORAGE_KEY, LEVERAGE_UI_MAX, MAINNET_PHRASE, MAX_COST_STORAGE_KEY, NETWORKS, QUOTE_MAX_AGE_MS, SESSION_TTL_SEC, TICKER_REFRESH_MS, type Asset, type NetworkId } from "../config.ts";
-import { DeriveClient, DeriveRpcError, type Status } from "../net/client.ts";
+import { DeriveClient, DeriveRpcError, retryAfterMs, type Status } from "../net/client.ts";
 import { ensureChain, friendlyWalletError, walletSigner, type ActionSigner, type Eip1193 } from "../net/signer.ts";
 import { cancelOrder, closePosition, closeSpread, placeSpread, preTradeCheck, type PreTrade, type SpreadResult } from "../net/trader.ts";
 import { registerSessionKey, revokeSessionKey, sessionKeyUsable, sessionSigner, type SessionKeyHandle } from "../net/sessionKey.ts";
-import { checkDepositAmount, collateralFor, depositRoute, estimateDepositGas, fromUnits, parseRiskUniverses, planDeposit, readToken, calldata, riskUniverseForOptions, sendStep, waitReceipt, withdraw, type DepositPlan, type RiskUniverse } from "../net/onchain.ts";
+import { checkDepositAmount, collateralFor, depositRoute, estimateDepositGas, fromUnits, mintTestUsdc, parseRiskUniverses, planDeposit, readToken, calldata, riskUniverseForOptions, sendStep, waitReceipt, withdraw, type DepositPlan, type RiskUniverse } from "../net/onchain.ts";
 import { ReadOnlyRpc, debugSpread } from "../net/dryrun.ts";
 import { isNoAccount } from "../net/account.ts";
-import { closedSpreads, parseOrders, parseTrades, type ClosedSpread, type LegSummary, type OrderRow, type TradeRow } from "../lib/history.ts";
+import { closedSpreads, parseOrders, parseSettlements, parseTrades, settledAsTrades, type ClosedSpread, type LegSummary, type OrderRow, type TradeRow } from "../lib/history.ts";
 import { parseLeverageCap, parseMaxCost } from "../lib/guards.ts";
 import { cancelEverything, closeAll, type KillLeg } from "../net/perpTrader.ts";
 import { isPerpName } from "../lib/perp.ts";
@@ -30,16 +30,19 @@ import {
   type Ticker,
 } from "../lib/ticker.ts";
 import { initialState, reduce, type Action, type BuilderState, type QuoteResult } from "../lib/state.ts";
-import { expiriesFor, liveQuote, pickTargets, smileFor, spotOf, targetsFor } from "../lib/market.ts";
+import { expiriesFor, liveQuote, oddsFor, pickTargets, smileFor, spotOf, targetsFor } from "../lib/market.ts";
 import { confirmState } from "../lib/guards.ts";
-import { escapeHtml as h, money, price, signedMoney, usd2, type ExpiryLabel } from "../lib/format.ts";
+import { privateLink } from "../lock.ts";
+import { escapeHtml as h, localTime, money, price, signedMoney, usd2, type ExpiryLabel } from "../lib/format.ts";
 import { createShell, type FindMarket } from "../start/shell.ts";
 import { createDeribitFeed } from "../venues/options/deribit.ts";
 import { createDeltaFeed } from "../venues/options/delta.ts";
 import { feedMarket, type FeedMarket } from "../venues/options/market.ts";
+import { PLAN_KEY, addPlan, held, reached, readPlans, samePlan, type Plan } from "../lib/plan.ts";
+import { compare, type Side } from "../venues/options/compare.ts";
 import { profitAt } from "../lib/payoff.ts";
 import { yearsUntil } from "../lib/pricing.ts";
-import { chartSvg, ringHtml, specOf, depositSheetHtml, historyHtml, oneTapHtml, planHtml, portfolioHtml, resultHtml, reviewHtml, withdrawSheetHtml } from "./views.ts";
+import { alertHtml, chartSvg, ringHtml, specOf, depositSheetHtml, historyHtml, oneTapHtml, planHtml, portfolioHtml, resultHtml, reviewHtml, soldText, withdrawSheetHtml } from "./views.ts";
 
 type View = "start" | "review" | "done" | "portfolio" | "history" | "perps";
 type WalletSt = "none" | "busy" | "on" | "reconnect" | "err" | "nosub" | "noaccount";
@@ -56,6 +59,16 @@ export interface AppOptions {
   hlOverride?: string | null; // e2e builds only: Hyperliquid mock base URL
   now?: () => number;
   ethereum?: Eip1193 | null;
+}
+
+/** Replace a screen's contents without closing the details the user has opened. */
+function swap(root: HTMLElement, html: string) {
+  const id = (d: HTMLDetailsElement) => d.dataset.keep ?? d.id;
+  const open = new Set([...root.querySelectorAll<HTMLDetailsElement>("details[open]")].map(id));
+  root.innerHTML = html;
+  root.querySelectorAll("details").forEach((d) => {
+    if (id(d) && open.has(id(d))) d.open = true;
+  });
 }
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -87,7 +100,7 @@ export function startApp(opts: AppOptions = {}) {
     signer: null as ActionSigner | null, // the wallet itself
     session: null as SessionKeyHandle | null, // one-tap key, memory only
     tap: null as ActionSigner | null,
-    tapAsked: false,
+    addAsked: false,
     subs: [] as SubaccountInfo[],
     sel: null as number | null,
     msg: "",
@@ -100,9 +113,22 @@ export function startApp(opts: AppOptions = {}) {
     }
   })();
   const settings = { maxCost: parseMaxCost(storage?.getItem(MAX_COST_STORAGE_KEY)), leverageCap: parseLeverageCap(storage?.getItem(LEVERAGE_STORAGE_KEY), LEVERAGE_UI_MAX, LEVERAGE_DEFAULT_CAP) };
+  // Futures can lose money much faster, so a new user has to switch them on.
+  // Anyone who holds one always sees them, to be able to close it.
+  let advanced = storage?.getItem("peo.advanced") === "1";
+  const futuresOn = () => advanced || W.subs.some((s) => [...s.positions, ...s.openOrders].some((x) => isPerpName(x.instrument)));
+  function setAdvanced(on: boolean) {
+    advanced = on;
+    try {
+      storage?.setItem("peo.advanced", on ? "1" : "0");
+    } catch {
+      /* private mode */
+    }
+    renderBal();
+  }
   /** Orders are signed by the one-tap key while it is valid, otherwise by the wallet. */
   const orderSigner = (): ActionSigner | null => (W.session && W.tap && sessionKeyUsable(W.session.expirySec, now()) ? W.tap : W.signer);
-  const R = { agreed: false, typed: "", busy: false, pre: null as PreTrade | null, preKey: "", step: "" };
+  const R = { agreed: false, typed: "", busy: false, pre: null as PreTrade | null, preKey: "", step: "", plan: { up: 0.5, down: 0.5 } };
 
   // ---------- market data ----------
   const expiries = (): ExpiryLabel[] => expiriesFor(inst[S.asset] ?? [], now());
@@ -138,6 +164,7 @@ export function startApp(opts: AppOptions = {}) {
         e.tk = parseTickers(r);
         e.at = now();
         e.failed = false;
+        void loadRest();
         const sp = spotOf(e.tk).spot;
         if (a === S.asset && sp) dispatch({ type: "spot", spot: sp });
         else if (a === S.asset) refresh();
@@ -153,9 +180,12 @@ export function startApp(opts: AppOptions = {}) {
       });
   }
 
-  function loadInstruments(a: Asset) {
-    const g = gen;
-    client
+  const loading = new Set<string>(); // "<gen>|<coin>"
+  function loadInstruments(a: Asset): Promise<void> {
+    const g = gen, k = `${g}|${a}`;
+    if (loading.has(k)) return Promise.resolve();
+    loading.add(k);
+    return client
       .getAllInstruments(a)
       .then((raw) => {
         if (g !== gen) return;
@@ -165,7 +195,20 @@ export function startApp(opts: AppOptions = {}) {
       })
       .catch((e) => {
         if (g === gen && e instanceof DeriveRpcError) instLoaded[a] = true; // refused: not sold here. Anything else is retried
-      });
+      })
+      .finally(() => loading.delete(k));
+  }
+  /**
+   * The other coins' lists, one at a time, so coins with nothing on sale are not offered.
+   * They are big: on a slow phone they must not hold up the prices of the coin in use.
+   */
+  let restBusy = -1;
+  async function loadRest() {
+    const g = gen;
+    if (restBusy === g || wsStatus !== "open") return;
+    restBusy = g;
+    for (const a of ASSETS) if (g === gen && !instLoaded[a]) await loadInstruments(a);
+    if (restBusy === g) restBusy = -1;
   }
 
   function loadPerp(a: Asset) {
@@ -214,7 +257,7 @@ export function startApp(opts: AppOptions = {}) {
     const prevKey = S.expiryKey, prevAsset = S.asset;
     S = reduce(S, a);
     if (S.asset !== prevAsset) {
-      if (!inst[S.asset]) loadInstruments(S.asset);
+      if (!inst[S.asset]) void loadInstruments(S.asset);
       else syncExpiries();
     }
     if (S.expiryKey && (S.expiryKey !== prevKey || S.asset !== prevAsset)) fetchTk(S.asset, S.expiryKey, true);
@@ -246,18 +289,19 @@ export function startApp(opts: AppOptions = {}) {
   function renderReview() {
     const q = quote(), ex = curExpiry();
     if (!q.quote || !ex || !S.target) {
-      rv.innerHTML = `<div class="x-card"><p class="x-empty">This quote is no longer available.</p><button type="button" class="x-edit" id="edit">Back</button></div>`;
-      $("edit").onclick = () => showView("start");
+      rv.innerHTML = `<div class="x-card"><p class="x-empty">This price is no longer available.</p><button type="button" class="x-edit" id="edit">Back</button></div>`;
+      $("edit").onclick = toStart;
       return;
     }
     const focusId = document.activeElement && rv.contains(document.activeElement) ? document.activeElement.id : null;
     const sp = sub();
-    rv.innerHTML = reviewHtml({
+    swap(rv, reviewHtml({
       q: q.quote,
       asset: S.asset,
       target: S.target,
       dateLong: ex.long,
       probability: q.probability,
+      chanceAny: oddsFor(q.quote, inst[S.asset] ?? [], curTk()?.tk ?? {}, now()).any,
       netName: NETWORKS[net].name,
       mainnet: net === "mainnet",
       subs: W.subs,
@@ -269,8 +313,13 @@ export function startApp(opts: AppOptions = {}) {
       createUrl: NETWORKS[net].appUrl,
       oneTap: !!(W.session && sessionKeyUsable(W.session.expirySec, now())),
       maxCost: net === "mainnet" ? settings.maxCost : null,
+      plan: R.plan,
       wallet: W.owner || null,
-    });
+    }));
+    for (const k of ["up", "down"] as const) {
+      const el = $<HTMLSelectElement>(k === "up" ? "planUp" : "planDown");
+      el.onchange = () => (R.plan[k] = Number(el.value));
+    }
     rvAt = curTk()?.at ?? 0;
     const ag = $<HTMLInputElement>("agree");
     ag.checked = R.agreed;
@@ -297,7 +346,7 @@ export function startApp(opts: AppOptions = {}) {
         renderReview();
       };
     }
-    $("edit").onclick = () => showView("start");
+    $("edit").onclick = toStart;
     $<HTMLButtonElement>("confirm").onclick = () => void doConfirm();
     const chk = document.getElementById("checkOrder") as HTMLButtonElement | null;
     if (chk) chk.onclick = () => void doCheckOrder();
@@ -356,7 +405,8 @@ export function startApp(opts: AppOptions = {}) {
     const b = document.getElementById("confirm") as HTMLButtonElement | null;
     if (!b) return;
     const c = confirmInput();
-    b.disabled = !c.enabled;
+    // what is missing can be fixed from this button
+    b.disabled = !c.enabled && !(["wallet", "wrong-universe", "balance"] as string[]).includes(c.reason);
     b.dataset.reason = c.reason;
     const ring = b.querySelector<HTMLElement>(".x-ring");
     if (c.enabled && ring && b.dataset.label === c.label) {
@@ -367,7 +417,7 @@ export function startApp(opts: AppOptions = {}) {
       fg.style.transition = countdown > prev ? "none" : "";
       fg.setAttribute("stroke-dashoffset", (C * (1 - countdown / 10)).toFixed(2));
       ring.querySelector("b")!.textContent = String(countdown);
-      ring.setAttribute("aria-label", `Quote refreshes in ${countdown} seconds`);
+      ring.setAttribute("aria-label", `The price is checked again in ${countdown} seconds`);
       return;
     }
     b.dataset.label = c.enabled ? c.label : "";
@@ -395,7 +445,7 @@ export function startApp(opts: AppOptions = {}) {
     const say = (t: string) => {
       if (out) out.textContent = t;
     };
-    if (!q || !s || !signer || W.st !== "on") return say("Connect your wallet and pick a subaccount first");
+    if (!q || !s || !signer || W.st !== "on") return say("Connect your wallet and add money first");
     say(signer.silent ? "Checking with your one-tap key…" : "Sign the two check orders in your wallet (nothing is traded)…");
     try {
       const r = await debugSpread(new ReadOnlyRpc(client), signer, NETWORKS[net], s.id, q);
@@ -409,6 +459,9 @@ export function startApp(opts: AppOptions = {}) {
 
   async function doConfirm() {
     const c = confirmInput(), q = quote().quote, s = sub();
+    if (c.reason === "wallet") return void openWallet();
+    if (c.reason === "wrong-universe") return void openDepositSheet("new");
+    if (c.reason === "balance") return void openDepositSheet("existing");
     const signer = orderSigner();
     if (!c.enabled || !q || !s || !signer) return;
     R.busy = true;
@@ -428,6 +481,10 @@ export function startApp(opts: AppOptions = {}) {
       setConfirm();
       return;
     }
+    if (res.status === "filled") {
+      const { long, short, width } = q.legs, paid = res.netDebit + res.fees;
+      savePlans(addPlan(plans(), { net, sub: s.id, long: long.instrument.name, short: short.instrument.name, n: q.n, expiry: long.instrument.expiry * 1000, paid, exitFee: res.fees, most: q.n * width - paid, ...R.plan, at: now(), hit: null }));
+    }
     R.busy = false;
     R.step = "";
     R.agreed = false;
@@ -436,12 +493,108 @@ export function startApp(opts: AppOptions = {}) {
     void loadSubs();
   }
 
+  const quoteEnd = (r: SpreadResult) => {
+    const m = /-(\d{8})-/.exec(r.long.instrument);
+    return m ? Date.UTC(+m[1]!.slice(0, 4), +m[1]!.slice(4, 6) - 1, +m[1]!.slice(6), 8) : 0;
+  };
   function showResult(res: SpreadResult) {
-    $("done").innerHTML = resultHtml(res, NETWORKS[net].name);
+    $("done").innerHTML = resultHtml(res, localTime(quoteEnd(res)));
     showView("done");
-    $("again").onclick = () => showView("start");
+    $("again").onclick = () => {
+      showView("start");
+      if (res.status === "filled" || res.status === "exposed") shell.again();
+    };
+    // asked only once the user has seen what the wallet questions are like
+    if (res.status === "filled" && !(W.session && sessionKeyUsable(W.session.expirySec, now()))) {
+      $("doneTap").innerHTML = `<p class="x-step">Your wallet asked you three times. You can make that one tap for the next trades.</p><div class="x-sheet__btns" style="justify-content:center"><button type="button" class="x-edit x-small" id="offerTap">Tell me more</button></div>`;
+      $("offerTap").onclick = openOneTapSheet;
+    }
     $("toPort").onclick = () => showView("portfolio");
   }
+
+  // ---------- exit plans ----------
+  // kept on this device, so a plan made elsewhere is unknown here
+  let planStore: string | null = null; // used when the browser keeps nothing
+  const plans = (): Plan[] => readPlans(storage?.getItem(PLAN_KEY) ?? planStore, now());
+  function savePlans(l: Plan[]) {
+    planStore = JSON.stringify(l);
+    try {
+      storage?.setItem(PLAN_KEY, planStore);
+    } catch {
+      /* private mode */
+    }
+    renderAlerts();
+    if (view === "portfolio") renderPortfolio();
+  }
+  const near = new Map<string, "up" | "down">(); // reached at the last check: one price spike is not enough
+  const seenHeld = new Set<string>(); // plans whose positions have shown up in the account
+  const planId = (p: Plan) => `${p.net}|${p.sub}|${p.long}|${p.short}`;
+  /** A closed trade's plan goes at once, so that buying the same trade again starts a new one. */
+  function dropClosed() {
+    const over = plans().filter((p) => {
+      const s = p.net === net ? W.subs.find((x) => x.id === p.sub) : undefined;
+      if (!s) return false; // another wallet's trade
+      const id = planId(p);
+      if (held(p, s.positions)) return void seenHeld.add(id), false;
+      // a trade just opened can take a moment to show up in the account
+      return seenHeld.delete(id) || now() - p.at > 120_000;
+    });
+    if (over.length) savePlans(plans().filter((x) => !over.some((p) => samePlan(x, p))));
+  }
+  let planBusy = false;
+  async function checkPlans() {
+    if (W.st !== "on") return;
+    dropClosed();
+    if (planBusy) return;
+    planBusy = true;
+    const g = gen;
+    try {
+      for (const p of plans().filter((x) => x.net === net)) {
+        const s = W.subs.find((x) => x.id === p.sub);
+        if (!s) continue; // another wallet's trade
+        const save = (next: Plan) => savePlans(plans().map((x) => (samePlan(x, p) ? next : x)));
+        if (p.hit || !held(p, s.positions)) continue;
+        const [l, sh] = (await Promise.all([p.long, p.short].map((n) => client.call("public/get_ticker", { instrument_name: n })))).map(parseTicker);
+        if (g !== gen) return;
+        if (!l || !sh || !((l.bid || l.mark) > 0)) continue;
+        // what selling now would bring, fees included, not the exchange's in-between price
+        const pnl = p.n * ((l.bid || l.mark) - (sh.ask || sh.mark)) - p.exitFee - p.paid;
+        const side = reached(p, pnl), key = `${p.sub}|${p.long}|${p.short}`;
+        if (side && near.get(key) === side) save({ ...p, hit: { side, pnl, seen: false } });
+        if (side) near.set(key, side);
+        else near.delete(key);
+      }
+    } catch {
+      /* the next check tries again */
+    } finally {
+      planBusy = false;
+      renderAlerts();
+    }
+  }
+  function renderAlerts() {
+    const all = plans(), hits = all.filter((p) => p.hit && !p.hit.seen && p.net === net && W.st === "on" && W.subs.some((s) => s.id === p.sub));
+    const box = $("alerts"), html = alertHtml(hits, W.st === "none" || W.st === "reconnect" ? all.filter((p) => !p.hit?.seen).length : 0);
+    if (box.dataset.html === html) return;
+    box.dataset.html = html;
+    box.innerHTML = html;
+  }
+  $("alerts").onclick = (e) => {
+    const what = (e.target as HTMLElement).closest<HTMLElement>("[data-alert]")?.dataset.alert;
+    if (!what) return;
+    e.stopPropagation();
+    if (what === "connect") {
+      const p = plans()[0];
+      if (p && p.net !== net) setNet(p.net as NetworkId);
+      return void openWallet();
+    }
+    const first = [...plans()].filter((p) => p.hit && !p.hit.seen).sort((a, b) => Number(a.hit!.side === "up") - Number(b.hit!.side === "up"))[0];
+    if (first) savePlans(plans().map((p) => (samePlan(p, first) ? { ...p, hit: { ...p.hit!, seen: true } } : p)));
+    if (what === "see" && first) {
+      W.sel = first.sub;
+      renderBal();
+      showView("portfolio");
+    }
+  };
 
   // ---------- portfolio ----------
   const port = $("portfolio");
@@ -480,8 +633,8 @@ export function startApp(opts: AppOptions = {}) {
       if (el.value === el.defaultValue && !focused) return [];
       return [{ id, value: el.value, focused, sel: [el.selectionStart, el.selectionEnd] as const }];
     });
-    port.innerHTML = portfolioHtml(optionView, NETWORKS[net].name, W.st === "on", { mainnet: net === "mainnet", maxCost: settings.maxCost, leverageCap: settings.leverageCap, leverageMax: LEVERAGE_UI_MAX, hasPositions: !!s?.positions.length });
-    if (s && W.st === "on") port.querySelector(".x-card")!.insertAdjacentHTML("afterend", perpPositionsHtml({ sub: s, triggers: portTrigSub === s.id ? portTriggers : [], tickers: perps.data().tk }));
+    swap(port, portfolioHtml(optionView, NETWORKS[net].name, W.st === "on", { mainnet: net === "mainnet", maxCost: settings.maxCost, leverageCap: settings.leverageCap, leverageMax: LEVERAGE_UI_MAX, hasPositions: !!s?.positions.length, plans: plans().filter((p) => p.net === net && p.sub === s?.id), advanced: futuresOn() }));
+    if (s && W.st === "on" && futuresOn()) port.querySelector(".x-card")!.insertAdjacentHTML("afterend", perpPositionsHtml({ sub: s, triggers: portTrigSub === s.id ? portTriggers : [], tickers: perps.data().tk }));
     const st = (t: string) => {
       portMsg = t; // survives the re-render that follows every refresh
       const el = document.getElementById("portStep");
@@ -571,15 +724,16 @@ export function startApp(opts: AppOptions = {}) {
     port.querySelectorAll<HTMLButtonElement>("[data-close]").forEach(
       (b) =>
         (b.onclick = async () => {
-          const name = b.dataset.close!, p = sub()?.positions.find((x) => x.instrument === name);
-          if (!p || !orderSigner()) return;
-          if (!confirmMain("Close this position")) return;
+          const name = b.dataset.close!, all = sub()?.positions.find((x) => x.instrument === name);
+          if (!all || !orderSigner()) return;
+          const p = { ...all, amount: Math.sign(all.amount) * Math.min(Number(b.dataset.n), Math.abs(all.amount)) }; // the rest belongs to a spread
+          if (!confirmMain("Sell this")) return;
           b.disabled = true;
-          st("Sign the closing order in your wallet");
+          st(orderSigner()!.silent ? "Selling…" : "Say yes in your wallet to sell it");
           try {
             const { i, t } = await legData(name);
             const r = await closePosition(ctx(), i, t, p.amount);
-            st(`${r.status}: ${r.filled} of ${r.amount} closed · order ${r.orderId ?? "—"}${r.error ? " · " + r.error : ""}`);
+            st(soldText([r], [p.amount], p.amount > 0 ? p.amount * p.averagePrice : null));
           } catch (e) {
             st("Close failed: " + (e as Error).message);
           }
@@ -594,7 +748,7 @@ export function startApp(opts: AppOptions = {}) {
             if (!p || !derive.signer()) return;
             if (!confirmMain(what)) return;
             b.disabled = true;
-            st(derive.signer()!.oneTap ? "Sending…" : "Sign the order in your wallet");
+            st(derive.signer()!.oneTap ? "Sending…" : "Say yes in your wallet");
             try {
               st(await run(name, p.amount));
             } catch (e) {
@@ -633,15 +787,24 @@ export function startApp(opts: AppOptions = {}) {
       (b) =>
         (b.onclick = async () => {
           const names = b.dataset.closeSpread!.split("|");
-          const ps = names.map((n) => sub()?.positions.find((x) => x.instrument === n));
+          // only this trade's share: another trade may use the same contract
+          const size = Number(b.dataset.n), ps = names.map((n, k) => {
+            const p = sub()?.positions.find((x) => x.instrument === n);
+            return p && { ...p, amount: (k ? -1 : 1) * Math.min(size, Math.abs(p.amount)) };
+          });
           if (ps.some((p) => !p) || !orderSigner()) return;
-          if (!confirmMain("Close this spread")) return;
+          if (!confirmMain("Sell this trade")) return;
           b.disabled = true;
-          st("Sign the closing orders in your wallet");
+          st(orderSigner()!.silent ? "Selling…" : "Say yes in your wallet, twice, to sell it");
+          const plan = plans().find((p) => p.net === net && p.sub === W.sel && p.long === names[0] && p.short === names[1]);
+          // the plan holds the exact price paid with fees, if the whole trade is still there
+          const whole = plan && Math.abs(plan.n - ps[0]!.amount) < 1e-9;
+          const paid = whole ? plan.paid : ps.reduce((t, p) => t + p!.amount * p!.averagePrice, 0);
           try {
             const legs = await Promise.all(names.map(async (n, k) => ({ ...(await legData(n)), amount: ps[k]!.amount })));
             const out = await closeSpread(ctx(), legs.map((l) => ({ inst: l.i, ticker: l.t, amount: l.amount })));
-            st(out.map((r) => `${r.instrument}: ${r.status} ${r.filled}/${r.amount} · ${r.orderId ?? "—"}`).join(" · "));
+            // the exchange sells the short leg first, so compare each order with its own position
+            st(soldText(out, out.length === ps.length ? out.map((r) => ps.find((p) => p!.instrument === r.instrument)!.amount) : ps.map((p) => p!.amount), paid));
           } catch (e) {
             st("Close failed: " + (e as Error).message);
           }
@@ -652,11 +815,11 @@ export function startApp(opts: AppOptions = {}) {
 
   // ---------- history ----------
   const hist = $("history");
-  const H = { spreads: [] as ClosedSpread[], singles: [] as LegSummary[], trades: [] as TradeRow[], orders: [] as OrderRow[], perps: [] as PerpHistoryRow[], perpTotal: 0, fundingError: null as string | null, loading: false, error: null as string | null, sub: null as number | null };
+  const H = { spreads: [] as ClosedSpread[], singles: [] as LegSummary[], trades: [] as TradeRow[], orders: [] as OrderRow[], perps: [] as PerpHistoryRow[], perpTotal: 0, fundingError: null as string | null, note: null as string | null, loading: false, error: null as string | null, sub: null as number | null };
   function renderHistory() {
     const mine = H.sub === W.sel;
-    hist.innerHTML = historyHtml({ connected: W.st === "on", netName: NETWORKS[net].name, subId: W.sel, spreads: mine ? H.spreads : [], closedSingles: mine ? H.singles.filter((l) => !isPerpName(l.instrument)) : [], trades: mine ? H.trades : [], orders: mine ? H.orders : [], loading: H.loading, error: H.error });
-    if (W.st === "on" && W.sel !== null && mine) hist.querySelector(".x-card")!.insertAdjacentHTML("afterend", perpHistoryHtml(H.perps, H.perpTotal, H.fundingError));
+    swap(hist, historyHtml({ connected: W.st === "on", netName: NETWORKS[net].name, subId: W.sel, spreads: mine ? H.spreads : [], closedSingles: mine ? H.singles.filter((l) => !isPerpName(l.instrument)) : [], trades: mine ? H.trades : [], orders: mine ? H.orders : [], loading: H.loading, error: H.error, note: mine ? H.note : null }));
+    if (W.st === "on" && W.sel !== null && mine && (futuresOn() || H.perps.length)) hist.querySelector(".x-card")!.insertAdjacentHTML("afterend", perpHistoryHtml(H.perps, H.perpTotal, H.fundingError));
   }
   async function loadHistory() {
     if (W.st !== "on" || W.sel === null) return renderHistory();
@@ -667,8 +830,17 @@ export function startApp(opts: AppOptions = {}) {
     try {
       const [t, o] = await Promise.all([client.call("private/get_trade_history", { subaccount_id: id, page_size: 200 }), client.call("private/get_order_history", { subaccount_id: id, page_size: 100 })]);
       if (g !== gen) return;
-      const trades = parseTrades(t);
-      const cs = closedSpreads(trades.filter((x) => !isPerpName(x.instrument)));
+      const trades = parseTrades(t), optionTrades = trades.filter((x) => !isPerpName(x.instrument));
+      let ended: ReturnType<typeof settledAsTrades> = { closing: [], unknown: [] };
+      let note: string | null = null;
+      try {
+        ended = settledAsTrades(optionTrades, parseSettlements(await client.call("private/get_option_settlement_history", { subaccount_id: id })));
+        if (ended.unknown.length) note = `Not counted, because what was paid for them is not in the latest trades: ${ended.unknown.join(", ")}.`;
+      } catch (e) {
+        note = "Trades held to the end are missing here: " + (e as Error).message;
+      }
+      if (g !== gen) return;
+      const cs = closedSpreads([...optionTrades, ...ended.closing]);
       let funding: ReturnType<typeof parseFunding> = [];
       H.fundingError = null;
       try {
@@ -679,7 +851,7 @@ export function startApp(opts: AppOptions = {}) {
       }
       if (g !== gen) return;
       const ph = perpHistoryRows(trades, funding);
-      Object.assign(H, { trades, orders: parseOrders(o), spreads: cs.spreads, singles: cs.closedSingles, perps: ph.rows, perpTotal: ph.total, sub: id });
+      Object.assign(H, { trades, orders: parseOrders(o), spreads: cs.spreads, singles: cs.closedSingles, perps: ph.rows, perpTotal: ph.total, note, sub: id });
     } catch (e) {
       H.error = "Could not load history: " + (e as Error).message;
     }
@@ -688,7 +860,9 @@ export function startApp(opts: AppOptions = {}) {
   }
 
   // ---------- views ----------
-  function showView(v: View) {
+  /** From the review back to the answer it came from. */
+  const toStart = () => void (shell.back() || showView("start"));
+  function showView(v: View, how: "new" | "back" = "new") {
     // the other screens start on the practice network unless the user switched themselves
     if (view === "start" && v !== "start" && lookedAtReal) {
       lookedAtReal = false;
@@ -696,6 +870,8 @@ export function startApp(opts: AppOptions = {}) {
       setNet("testnet");
     }
     view = v;
+    // a finished order replaces its review in the history: Back must not lead to sending it again
+    if (how === "new") shell.moved(v, v !== "done");
     $("start").hidden = v !== "start";
     renderBal();
     if (v === "start") shell.render();
@@ -741,22 +917,26 @@ export function startApp(opts: AppOptions = {}) {
       (b.onclick = (e) => {
         e.stopPropagation();
         const v = b.dataset.view;
-        showView(v === "portfolio" || v === "history" || v === "perps" ? v : "start");
-        if (v === "start") shell.home();
+        if (v === "start") {
+          showView("start", "back"); // going home is the step
+          shell.home();
+        } else showView(v as View);
       }),
   );
 
   // ---------- wallet ----------
   const isMain = () => net === "mainnet";
   function renderBal() {
+    renderAlerts();
     const s = sub();
     // just looking at real prices from the start screen puts no money at stake
     const looking = view === "start" && lookedAtReal && W.st === "none";
-    const t: Record<WalletSt, string> = { none: "Connect wallet", busy: "Signing in…", reconnect: "Reconnect wallet", nosub: "No Derive subaccount on this network", noaccount: "Open a Derive account", err: W.msg, on: "" };
-    $("bal").textContent = W.st === "on" ? (s ? usd2(s.value) : "Pick a subaccount") : t[W.st];
+    const t: Record<WalletSt, string> = { none: "Connect wallet", busy: "Signing in…", reconnect: "Reconnect wallet", nosub: "Add money to start", noaccount: "Add money to start", err: W.msg, on: "" };
+    $("bal").textContent = W.st === "on" ? (s ? usd2(s.value) : "Pick an account") : t[W.st];
     const tap = W.session && sessionKeyUsable(W.session.expirySec, now()) ? " · one-tap" : "";
-    $("balNet").innerHTML = W.st === "on" && s ? `${h(NETWORKS[net].name)} · #${s.id}${s.riskUniverse !== null ? " · RU" + s.riskUniverse : ""}${tap}${isMain() ? '<span class="x-chip-real">REAL MONEY</span>' : ""}` : isMain() && !looking ? '<span class="x-chip-real">REAL MONEY</span>' : "";
-    $("balBtn").setAttribute("aria-label", W.st === "on" && s ? `Derive balance ${usd2(s.value)}, ${NETWORKS[net].name} subaccount ${s.id}${isMain() ? ", real money" : ""}` : ($("bal").textContent ?? ""));
+    $("balNet").innerHTML = W.st === "on" && s ? `${isMain() ? "" : "Practice money"}${W.subs.length > 1 ? `${isMain() ? "" : " · "}#${s.id}` : ""}${tap}${isMain() ? '<span class="x-chip-real">REAL MONEY</span>' : ""}` : isMain() && !looking ? '<span class="x-chip-real">REAL MONEY</span>' : "";
+    $("balBtn").setAttribute("aria-label", W.st === "on" && s ? `Your balance: ${usd2(s.value)}, ${isMain() ? "real money" : "practice money"}, account ${s.id}` : ($("bal").textContent ?? ""));
+    document.querySelector<HTMLElement>(".x-ic[data-view=perps]")!.hidden = !futuresOn();
     document.body.classList.toggle("is-mainnet", isMain() && !looking);
   }
   function forgetSession() {
@@ -795,17 +975,23 @@ export function startApp(opts: AppOptions = {}) {
   }
   const sheet = $("sheet"), sheetBody = $("sheetBody");
   let sheetGen = 0;
+  let opener: HTMLElement | null = null;
   function closeSheet() {
     sheetGen++;
     sheet.hidden = true;
-    $("balBtn").focus();
+    const to = opener && document.contains(opener) ? opener : (opener?.id && document.getElementById(opener.id)) || $("balBtn");
+    to.focus();
   }
   function openSheet(html: string) {
     sheetGen++;
+    if (sheet.hidden) opener = document.activeElement as HTMLElement | null;
     sheetBody.innerHTML = html + '<div class="x-sheet__btns"><button class="x-edit" type="button" id="sheetClose">Close</button></div>';
     sheet.hidden = false;
     $("sheetClose").onclick = closeSheet;
-    ((sheetBody.querySelector("input, .x-buy, select") as HTMLElement | null) ?? $("sheetClose")).focus();
+    sheetBody.tabIndex = -1;
+    // steps to read first: do not jump past them to the amount, with the phone's keyboard over the rest
+    if (sheetBody.querySelector("#practiceHelp")) sheetBody.focus();
+    else ((sheetBody.querySelector("input, .x-buy, select") as HTMLElement | null) ?? $("sheetClose")).focus();
     return sheetGen;
   }
   sheet.onclick = (e) => {
@@ -843,10 +1029,20 @@ export function startApp(opts: AppOptions = {}) {
     if (W.st === "noaccount" && W.provider) return void openDepositSheet("new");
     const p = eth();
     if (!p) {
-      const here = location.host + location.pathname;
-      return void openSheet(
-        `<h2>No wallet found</h2><p>Open this page in a browser with MetaMask, Rabby or another injected wallet to trade on Derive.</p><p>On a phone: <a id="mmLink" href="https://metamask.app.link/dapp/${h(here)}" rel="noopener">open it in the MetaMask app</a>.</p>`,
+      const here = location.host + location.pathname; // never the private code: this link goes through MetaMask's server
+      openSheet(
+        `<h2>No wallet found</h2><p>A wallet is a free app that holds your money and asks you before anything is paid. This app never holds your money. To place a trade, even with practice money, you need one.</p><p><b>1. Get a wallet.</b> MetaMask is a common one. Install it only from its own site: <a id="getWallet" href="https://metamask.io/download" target="_blank" rel="noopener">metamask.io/download</a>.</p><p class="x-warn">It will show you 12 secret words. Write them on paper. Never type them into any website, including this one. Anyone who asks for them is stealing from you.</p><p><b>2. Open this page with it.</b> On a computer, reload this page. On a phone:</p><ol class="x-prac"><li><button type="button" class="x-edit x-small" id="copyLink">Copy your private link</button></li><li><a id="mmLink" href="https://metamask.app.link/dapp/${h(here)}" rel="noopener">Open this page in the MetaMask app</a></li><li>Paste the link where it asks for your code</li></ol><p class="x-step" id="copyStep" role="status"></p>`,
       );
+      $("copyLink").onclick = async () => {
+        const say = $("copyStep");
+        try {
+          await navigator.clipboard.writeText(privateLink());
+          say.textContent = "Copied. Keep this link to yourself.";
+        } catch {
+          say.textContent = "Copy this yourself, and keep it to yourself: " + privateLink();
+        }
+      };
+      return;
     }
     let accounts: unknown;
     try {
@@ -858,7 +1054,7 @@ export function startApp(opts: AppOptions = {}) {
     if (!acct) return flashErr(new Error("No account shared by the wallet"));
     listenWallet(p);
     openSheet(
-      `<h2>Sign in to Derive ${h(NETWORKS[net].name.toLowerCase())}</h2><p>Signing in proves you own the wallet. It never sends an order. Orders are only sent when you press Confirm.</p><label for="walletIn">Derive wallet address</label><input id="walletIn" autocomplete="off" spellcheck="false"><div class="x-sheet__btns" style="margin-bottom:8px"><button class="x-buy" type="button" id="signIn">Sign in</button></div>`,
+      `<h2>Sign in</h2><p>Your wallet will ask you to sign a message. It is free and only proves the wallet is yours. Nothing is bought until you confirm a trade.</p><p>${isMain() ? "This is <b>real money</b>." : "This is <b>practice money</b>. Nothing real can be lost."} The trades happen on an exchange called Derive.</p><details class="x-prac"><summary>I already use Derive with another address</summary><label for="walletIn">Derive wallet address</label><input id="walletIn" autocomplete="off" spellcheck="false"></details><div class="x-sheet__btns" style="margin-bottom:8px"><button class="x-buy" type="button" id="signIn">Sign in</button></div>`,
     );
     $<HTMLInputElement>("walletIn").value = acct;
     $("signIn").onclick = () => void signIn(p, acct, $<HTMLInputElement>("walletIn").value.trim());
@@ -868,16 +1064,16 @@ export function startApp(opts: AppOptions = {}) {
     const ru = assetRU();
     const s = sub();
     const opts = W.subs
-      .map((x) => `<option value="${x.id}"${x.id === W.sel ? " selected" : ""}>#${x.id} · ${h(usd2(x.value))} · RU${x.riskUniverse ?? "?"}${x.riskUniverse === ru ? " · " + h(S.asset) : ""}</option>`)
+      .map((x) => `<option value="${x.id}"${x.id === W.sel ? " selected" : ""}>#${x.id} · ${h(usd2(x.value))}${x.riskUniverse === ru ? " · for " + h(S.asset) : ""}</option>`)
       .join("");
     const live = W.session && sessionKeyUsable(W.session.expirySec, now());
     const tapRow = live
-      ? `<div class="x-tap" id="tapState"><span>One-tap trading on until ${h(new Date(W.session!.expirySec * 1000).toISOString().slice(11, 16))} UTC</span><button class="x-edit x-small" type="button" id="tapOff">Turn off</button></div>`
-      : `<div class="x-tap" id="tapState"><span>One-tap trading is off · every order asks your wallet</span><button class="x-edit x-small" type="button" id="tapEnable">Enable</button></div>`;
+      ? `<div class="x-tap" id="tapState"><span>One-tap trading on until ${h(localTime(W.session!.expirySec * 1000, now()))}</span><button class="x-edit x-small" type="button" id="tapOff">Turn off</button></div>`
+      : `<div class="x-tap" id="tapState"><span>One-tap trading is off. Your wallet asks before every order</span><button class="x-edit x-small" type="button" id="tapEnable">Enable</button></div>`;
     openSheet(
-      `<h2>Subaccount</h2><p>${h(S.asset)} options trade in risk universe ${ru ?? "?"}${ruName(ru) ? " (" + h(ruName(ru)) + ")" : ""}.</p><label for="subSheet">Subaccount</label><select id="subSheet" class="x-pick">${opts}</select>` +
+      `<h2>Your account</h2><p>${isMain() ? "Real money." : "Practice money."} Derive keeps separate accounts for different coins.</p><label for="subSheet">Account</label><select id="subSheet" class="x-pick">${opts}</select>` +
         tapRow +
-        `<div class="x-sheet__btns" style="margin:12px 0 8px;flex-wrap:wrap"><button class="x-edit" type="button" id="depBtn"${s ? "" : " disabled"}>Deposit</button><button class="x-edit" type="button" id="wdBtn"${s ? "" : " disabled"}>Withdraw</button><button class="x-edit" type="button" id="newSub">New ${h(S.asset)} subaccount</button><button class="x-edit x-kill" type="button" id="killAll"${s ? "" : " disabled"}>Cancel all orders</button><button class="x-edit" type="button" id="signOut">Disconnect</button></div><p class="x-step" id="subStep" role="status"></p>`,
+        `<div class="x-sheet__btns" style="margin:12px 0 8px;flex-wrap:wrap"><button class="x-edit" type="button" id="depBtn"${s ? "" : " disabled"}>Add money</button><button class="x-edit" type="button" id="wdBtn"${s ? "" : " disabled"}>Take money out</button><button class="x-edit" type="button" id="newSub">New ${h(S.asset)} account</button><button class="x-edit x-kill" type="button" id="killAll"${s ? "" : " disabled"}>Cancel all orders</button><button class="x-edit" type="button" id="signOut">Disconnect</button></div><p class="x-step" id="subStep" role="status"></p>`,
     );
     const sel = $<HTMLSelectElement>("subSheet");
     sel.onchange = () => {
@@ -892,7 +1088,7 @@ export function startApp(opts: AppOptions = {}) {
       const say = (t: string) => ($("subStep").textContent = t);
       try {
         await cancelEverything(client, W.sel!);
-        say(`All open orders, take-profits and stop-losses on #${W.sel} cancelled`);
+        say(`All waiting orders on #${W.sel} cancelled`);
         void loadSubs();
       } catch (e) {
         say("Cancel all failed: " + (e as Error).message);
@@ -965,6 +1161,7 @@ export function startApp(opts: AppOptions = {}) {
   function gasText(wei: bigint, approx: boolean): string {
     const eth = Number(wei) / 1e18;
     const usd = ethUsd();
+    if (!isMain()) return `${approx ? "about " : "≈ "}${eth < 0.0001 ? eth.toExponential(2) : eth.toFixed(5)} test ETH. That is free test money, not real.`;
     return `${approx ? "about " : "≈ "}${eth < 0.0001 ? eth.toExponential(2) : eth.toFixed(5)} ETH${usd ? ` (${usd2(eth * usd)})` : ""} paid to the network from your wallet`;
   }
 
@@ -979,18 +1176,18 @@ export function startApp(opts: AppOptions = {}) {
     try {
       if (!universes.length) universes = parseRiskUniverses(await client.call("public/get_risk_universes", {}));
       if (mode === "new") {
-        if (ru === null) throw new Error(`No risk universe lists ${assetName}${forRU ? "" : " options"}`);
+        if (ru === null) throw new Error(`Derive has no account type for ${assetName}${forRU ? "" : " options"}`);
         route = depositRoute(universes, NET, ru);
       } else {
-        if (!target || target.managerId === null) throw new Error("Pick a subaccount first");
+        if (!target || target.managerId === null) throw new Error("Pick an account first");
         route = { managerId: target.managerId, collateral: collateralFor(universes, NET, target.managerId) };
       }
     } catch (e) {
-      openSheet(`<h2>Deposit</h2><p class="x-warn">${h((e as Error).message)}</p>`);
+      openSheet(`<h2>Add money</h2><p class="x-warn">${h((e as Error).message)}</p>`);
       return;
     }
     const c = route.collateral;
-    const my = openSheet(depositSheetHtml({ mode, netName: NET.name, mainnet: isMain(), asset: assetName, riskUniverse: ru, riskUniverseName: ruName(ru), subId: target?.id ?? null, walletUsdc: null, minDeposit: c.minDepositUsd, noAccount: W.st === "noaccount" }));
+    const my = openSheet(depositSheetHtml({ mode, netName: NET.name, mainnet: isMain(), asset: assetName, riskUniverse: ru, riskUniverseName: ruName(ru), subId: target?.id ?? null, walletUsdc: null, minDeposit: c.minDepositUsd, noAccount: W.st === "noaccount", wallet: from }));
     const live = () => my === sheetGen;
     const amt = $<HTMLInputElement>("depAmt"), go = $<HTMLButtonElement>("depGo"), step = $("depStep");
     const real = document.getElementById("depReal") as HTMLInputElement | null;
@@ -999,16 +1196,37 @@ export function startApp(opts: AppOptions = {}) {
     let phase: "input" | "review" | "sending" | "sent" = "input";
     const before = W.subs.map((x) => x.id);
     const v0 = target?.value ?? 0;
+    const mint = document.getElementById("mintBtn") as HTMLButtonElement | null;
+    if (mint)
+      mint.onclick = async () => {
+        const say = (t: string) => live() && ($("mintStep").textContent = t);
+        mint.disabled = true;
+        say("Say yes in your wallet. This is practice money.");
+        try {
+          const hash = await mintTestUsdc(p, NET, from);
+          say("Waiting for the test network…");
+          await waitReceipt(p, hash);
+          walletUnits = await readToken(p, c.erc20, calldata.balanceOf(from));
+          if (!live()) return;
+          $("depWallet").textContent = `In your wallet: ${fromUnits(walletUnits, c.decimals)} USDC`;
+          if (!amt.value) amt.value = "1000";
+          say("Done. Now go to step 3.");
+          sync();
+        } catch (e) {
+          say("No practice dollars yet: " + friendlyWalletError(e).message + ". If you have no test ETH, do step 1 first.");
+        }
+        mint.disabled = false;
+      };
     const sync = () => {
       if (phase === "input") {
         const r = checkDepositAmount(amt.value, c, walletUnits);
         go.disabled = !r.ok;
-        go.textContent = "Review deposit";
+        go.textContent = "Continue";
         step.textContent = amt.value.trim() && !r.ok ? r.reason! : "";
       } else if (phase === "review") {
         const phraseOk = !isMain() || (real?.value.trim().toUpperCase() ?? "") === MAINNET_PHRASE;
         go.disabled = !phraseOk;
-        go.textContent = !phraseOk ? `Type ${MAINNET_PHRASE} to deposit` : plan && plan.steps.length > 1 ? (isMain() ? "Approve and deposit real money" : "Approve and deposit") : isMain() ? "Deposit real money" : "Deposit";
+        go.textContent = !phraseOk ? `Type ${MAINNET_PHRASE} to add money` : isMain() ? "Add real money" : "Add practice money";
       }
     };
     amt.oninput = () => {
@@ -1059,11 +1277,11 @@ export function startApp(opts: AppOptions = {}) {
         for (let i = 0; i < plan.steps.length; i++) {
           st[i] = "now";
           steps(st, hs, gasLine);
-          step.textContent = `Confirm step ${i + 1} of ${plan.steps.length} in your wallet`;
+          step.textContent = `Say yes in your wallet (${i + 1} of ${plan.steps.length})`;
           const hash = await sendStep(p, NET, from, plan.steps[i]!);
           hs[i] = hash;
           steps(st, hs, gasLine);
-          step.textContent = "Waiting for the transaction to be mined…";
+          step.textContent = "Waiting for the network…";
           await waitReceipt(p, hash);
           st[i] = "done";
           steps(st, hs, gasLine);
@@ -1076,7 +1294,7 @@ export function startApp(opts: AppOptions = {}) {
       }
       phase = "sent";
       go.hidden = true;
-      step.textContent = "Deposit confirmed on-chain. Derive credits it after about 2 minutes of confirmations.";
+      step.textContent = "Sent. It reaches your account in about 2 minutes.";
       if (W.st === "noaccount") {
         step.insertAdjacentHTML("afterend", `<div class="x-sheet__btns" style="margin:8px 0"><button class="x-buy" type="button" id="depSignIn">Sign in to your new account</button></div><p class="x-step" id="depPending"></p>`);
         $("depSignIn").onclick = () => void signIn(p, from, owner);
@@ -1100,7 +1318,7 @@ export function startApp(opts: AppOptions = {}) {
               if (fresh[0]) W.sel = fresh[0].id;
               renderBal();
             }
-            if (live()) step.textContent = "Credited. Your balance is updated.";
+            if (live()) step.textContent = "The money is in your account. You can close this and trade.";
             return;
           }
         } catch {
@@ -1117,7 +1335,7 @@ export function startApp(opts: AppOptions = {}) {
         const r = await client.call<{ pending_deposits?: { status?: string }[] }>("public/get_pending_deposits", { wallet: owner });
         const list = r?.pending_deposits ?? [];
         const el = document.getElementById("depPending");
-        if (el) el.textContent = list.length ? `Derive sees your deposit: ${list.map((d) => d.status ?? "pending").join(", ")}` : "Waiting for Derive to see the deposit…";
+        if (el) el.textContent = list.length ? `Derive has seen your money: ${list.map((d) => d.status ?? "pending").join(", ")}` : "Waiting for Derive to see your money…";
         if (list.some((d) => d.status && d.status !== "pending")) return;
       } catch {
         /* public call; keep trying */
@@ -1205,7 +1423,9 @@ export function startApp(opts: AppOptions = {}) {
     try {
       const r = await client.call<{ subaccount_ids?: number[] }>("private/get_subaccounts", { wallet: W.signer.owner });
       const ids = (r?.subaccount_ids ?? []).slice(0, 20);
-      const subs = (await Promise.all(ids.map((id) => client.call("private/get_subaccount", { subaccount_id: id }).then(parseSubaccount, () => null)))).filter(
+      // one that can't be read right now keeps its last known state instead of disappearing
+      const last = (id: number) => W.subs.find((s) => s.id === id) ?? null;
+      const subs = (await Promise.all(ids.map((id) => client.call("private/get_subaccount", { subaccount_id: id }).then((x) => parseSubaccount(x) ?? last(id), () => last(id))))).filter(
         (s): s is SubaccountInfo => s !== null,
       );
       if (g !== gen) return;
@@ -1221,17 +1441,19 @@ export function startApp(opts: AppOptions = {}) {
         }
       }
       renderBal();
+      void checkPlans();
       if (view === "review" && !R.busy) renderReview();
       if (view === "portfolio") renderPortfolio();
       perps.walletChanged();
-      if (first && W.st === "on" && !W.session && !W.tapAsked && sheet.hidden) {
-        W.tapAsked = true;
+      if (first && W.st === "on" && !W.addAsked && sheet.hidden) {
+        W.addAsked = true;
         const ru = assetRU();
-        if (subs.some((s) => s.riskUniverse === ru)) openOneTapSheet();
-        else void openDepositSheet("new"); // signed in, but nothing in this asset's universe yet
+        if (!subs.some((s) => s.riskUniverse === ru)) void openDepositSheet("new"); // signed in, but nothing in this asset's universe yet
       }
     } catch (e) {
-      if (g === gen) flashErr(e);
+      // a busy or silent exchange is asked again later: it must not sign the user out
+      const passing = retryAfterMs(e) !== null || !(e instanceof DeriveRpcError);
+      if (g === gen && (first || W.st !== "on" || !passing)) flashErr(e);
     }
   }
   $("balBtn").onclick = (e) => {
@@ -1265,7 +1487,7 @@ export function startApp(opts: AppOptions = {}) {
           loadCurrencies();
           loadUniverses();
           ASSETS.forEach(loadPerp);
-          for (const a of ASSETS) if (!inst[a]) loadInstruments(a); // so coins with nothing on sale are not offered
+          if (!inst[S.asset]) void loadInstruments(S.asset); // the others follow once this coin has prices
           if (S.expiryKey) fetchTk(S.asset, S.expiryKey, true);
           if (W.st === "on" && W.session) void loadSubs();
           perps.onOpen();
@@ -1294,6 +1516,8 @@ export function startApp(opts: AppOptions = {}) {
     for (const k of Object.keys(currencies)) delete currencies[k];
     const hadWallet = W.st !== "none";
     W.signer = null;
+    forgetSession(); // the one-tap key was registered on the network we are leaving
+    W.addAsked = false;
     W.subs = [];
     W.sel = null;
     W.st = hadWallet ? "reconnect" : "none";
@@ -1337,7 +1561,7 @@ export function startApp(opts: AppOptions = {}) {
     ASSETS.forEach(loadPerp);
   }, 300_000);
   setInterval(() => {
-    if (wsStatus === "open") for (const a of ASSETS) if (!instLoaded[a]) loadInstruments(a);
+    void loadRest();
   }, 15_000);
   setInterval(() => {
     if (W.st === "on" && !R.busy) void loadSubs();
@@ -1419,16 +1643,41 @@ export function startApp(opts: AppOptions = {}) {
       const q = stale ? null : quote();
       if (!q?.quote) return { quote: null, fail: q?.fail ?? "no-data", smallest: q?.smallest, profitAt: null };
       const spec = specOf(q.quote);
-      return { quote: q.quote, fail: null, bookLimited: q.bookLimited, profitAt: (x) => profitAt(spec, x) };
+      return { quote: q.quote, fail: null, bookLimited: q.bookLimited, odds: oddsFor(q.quote, inst[S.asset] ?? [], e!.tk, now()), profitAt: (x) => profitAt(spec, x) };
     },
   };
-  // Deribit and Delta India are prices only. Nothing connects to them until they are picked.
+  // Deribit and Delta India are prices only. Nothing connects to them until they are picked,
+  // or there is a trade on real prices to compare.
   const redraw = () => {
     if (view === "start") shell.render();
   };
   const DERIVE = { id: "derive", name: "Derive" };
-  const feeds = [createDeribitFeed(now, redraw), createDeltaFeed(now, redraw)].map((f) => ({ id: f.id as string, name: f.name, market: feedMarket(f, now) }));
+  const feeds = [createDeribitFeed(now, redraw), createDeltaFeed(now, redraw)].map((f) => ({ f, id: f.id as string, name: f.name, market: feedMarket(f, now) }));
   let feed: (typeof feeds)[number] | null = null;
+  /** Every exchange's prices for one coin and date. Asking is what makes the other feeds connect. */
+  function sides(i: Instrument): Side[] {
+    const a = ASSETS.find((x) => x === i.currency), key = i.expiryKey, fresh = (at: number) => now() - at <= QUOTE_MAX_AGE_MS;
+    if (a && net === "mainnet" && feed) {
+      if (!instLoaded[a]) void loadInstruments(a);
+      else if (inst[a]?.some((x) => x.expiryKey === key)) fetchTk(a, key);
+    }
+    const e = a && TK[tkKey(a, key)];
+    const derive: Side = {
+      ...DERIVE,
+      data: net === "mainnet" && a && inst[a] && e && fresh(e.at) && !e.failed ? { ins: inst[a], tk: e.tk } : null,
+      why: net !== "mainnet" ? "Showing practice prices" : instLoaded[a!] && !inst[a!]?.some((x) => x.expiryKey === key) ? "Doesn’t sell this exact trade" : undefined,
+      endFee: () => 0,
+    };
+    return [
+      derive,
+      ...feeds.map(({ f }): Side => {
+        f.watch(i.currency, key);
+        const ins = f.instruments(i.currency), b = f.prices(i.currency, key);
+        const sold = ins?.some((x) => x.expiryKey === key);
+        return { id: f.id, name: f.name, endFee: f.endFee, data: ins && b && fresh(b.at) ? { ins, tk: b.tk } : null, why: f.link() === "down" ? "Can’t be reached right now" : ins && !sold ? "Doesn’t sell this exact trade" : undefined };
+      }),
+    ];
+  }
   const prices = () => feed?.market ?? derivePrices;
   const market: FindMarket = {
     exchanges: () => [DERIVE, ...feeds.map(({ id, name }) => ({ id, name }))],
@@ -1455,16 +1704,37 @@ export function startApp(opts: AppOptions = {}) {
     targets: (dir, key) => prices().targets(dir, key),
     picks: (dir, key) => prices().picks(dir, key),
     want: (w) => prices().want(w),
-    answer: () => prices().answer(),
+    answer: () => {
+      const a = prices().answer();
+      return a.quote && market.real() ? { ...a, compare: compare(a.quote, market.exchange().id, sides(a.quote.legs.long.instrument), now()) } : a;
+    },
     review: () => {
       if (!feed && net === "testnet" && quote().quote) showView("review");
     },
   };
-  const shell = createShell({ root: $("start"), market, storage });
+  const shell = createShell({
+    root: $("start"),
+    market,
+    storage,
+    advanced: { on: () => advanced, set: setAdvanced },
+    onBack: () => {
+      if (!sheet.hidden) {
+        closeSheet();
+        return true;
+      }
+      return R.busy; // an order is on its way: stay and show what happened
+    },
+    go: (v) => {
+      if (v === "start" ? view !== "start" : v !== view) showView(v === "perps" && !futuresOn() ? "start" : (v as View), "back");
+    },
+  });
 
   connect();
   renderBal();
-  showView("start");
+  const at = shell.saved(); // a refresh: the same screen, as far as it can be brought back
+  showView("start", "back");
+  shell.start();
+  if (at === "portfolio" || at === "history" || (at === "perps" && futuresOn())) showView(at);
 
   // test hook: lets e2e read state without scraping
   (window as unknown as { __peo?: unknown }).__peo = { state: () => ({ S, net, view, wallet: { st: W.st, sel: W.sel, oneTap: !!W.session, sessionKey: W.session?.address ?? null, scopes: W.session?.scopes ?? [] }, q: quote(), maxCost: settings.maxCost, leverageCap: settings.leverageCap, perps: perps.state() }) };

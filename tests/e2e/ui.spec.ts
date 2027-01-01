@@ -8,9 +8,9 @@ test.describe("review", () => {
     await connectWallet(page);
     await toReview(page, "$100");
     const left = page.locator("#review .x-pos-card");
-    await expect(left).toContainText("Your position");
+    await expect(left).toContainText("Your trade");
     await expect(left.locator(".x-rh mark")).toHaveCount(3);
-    await expect(left.locator(".x-out")).toHaveCount(3);
+    await expect(left.locator(".x-rh--risk")).toHaveText(/^Lose up to \$[\d.,]+ if it ends below .* \d+% chance you lose money\.$/);
     await expect(left.locator(".x-axis span")).toHaveCount(4);
     // hover a bar (desktop) shows the tooltip
     await page.locator("#chart rect").nth(12).hover();
@@ -22,11 +22,18 @@ test.describe("review", () => {
     await expect(page.locator("#contracts")).toHaveAttribute("open", "");
     await expect(page.locator("#contracts")).toContainText("Buy");
     await expect(page.locator("#contracts")).toContainText("-C");
-    // details list on the right: wallet first, settlement last
+    // on the right: what it costs first; a refresh must not close what the user opened
     const rows = page.locator("#review .x-det-card .x-rows > div");
-    await expect(rows.first()).toContainText("Wallet");
-    await expect(rows.first()).toContainText("0x");
-    await expect(rows.last()).toContainText("Cash settled · Derive margin rules");
+    await expect(rows.first()).toContainText("You pay now");
+    // one worst case everywhere: the headline, the list and the box to tick
+    const worst = (await rows.nth(1).locator("dd").textContent())!;
+    await expect(page.locator(".x-agree")).toContainText(`up to ${worst}, or up to $`);
+    const half = (await page.locator("#halfNote b").textContent())!;
+    await expect(page.locator("#halfNote")).toContainText(`instead of ${worst}.`);
+    await expect(page.locator(".x-agree")).toContainText(`up to ${half} if only the first order goes through`);
+    await expect(page.locator("#contracts")).toContainText("0x");
+    await page.clock.runFor(21_000);
+    await expect(page.locator("#contracts")).toHaveAttribute("open", "");
     // two columns side by side on desktop
     const [a, b] = await Promise.all([left.boundingBox(), page.locator("#review .x-rcol").boundingBox()]);
     expect(b!.x).toBeGreaterThan(a!.x + a!.width - 1);
@@ -42,7 +49,7 @@ test.describe("review", () => {
     await toReview(page);
     const [a, b] = await Promise.all([page.locator("#review .x-pos-card").boundingBox(), page.locator("#review .x-rcol").boundingBox()]);
     expect(b!.y).toBeGreaterThanOrEqual(a!.y + a!.height - 1);
-    await expect(page.locator("#confirm")).toHaveText("Connect wallet to trade");
+    await expect(page.locator("#confirm")).toHaveText("Connect your wallet");
   });
 });
 

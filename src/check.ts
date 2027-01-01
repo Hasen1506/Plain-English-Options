@@ -8,4 +8,4 @@ try {
 } catch {
   /* private mode */
 }
-createShell({ root: document.getElementById("start")!, market: null, storage }).render();
+createShell({ root: document.getElementById("start")!, market: null, storage }).start();

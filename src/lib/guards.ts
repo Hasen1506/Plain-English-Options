@@ -32,11 +32,11 @@ export function confirmState(i: ConfirmInput): ConfirmState {
   if (i.busy) return no("busy", "Placing your order…");
   if (!q) return no("no-price", "Waiting for a live price");
   if (i.quoteAgeMs === null || !(i.quoteAgeMs >= 0) || i.quoteAgeMs > QUOTE_MAX_AGE_MS) return no("stale", "Waiting for a live price");
-  if (q.priced !== "book") return no("mark-only", "No live order book for one leg");
-  if (!i.connected) return no("wallet", "Connect wallet to trade");
-  if (i.assetRU === null || i.subaccountRU === null || i.subaccountRU !== i.assetRU) return no("wrong-universe", "Pick a subaccount for this asset");
-  if (i.balance === null || !(i.balance >= q.worstLoss)) return no("balance", "Not enough collateral");
-  if (!q.depthOk) return no("depth", "Not enough size on the book. Lower the amount");
+  if (q.priced !== "book") return no("mark-only", "Nobody is selling this right now");
+  if (!i.connected) return no("wallet", "Connect your wallet");
+  if (i.assetRU === null || i.subaccountRU === null || i.subaccountRU !== i.assetRU) return no("wrong-universe", "Add money to trade this coin");
+  if (i.balance === null || !(i.balance >= q.worstLoss)) return no("balance", "Not enough money. Add some");
+  if (!q.depthOk) return no("depth", "Not enough for sale. Choose a smaller amount");
   if (i.network === "mainnet" && i.maxCost != null && i.maxCost > 0 && q.worstLoss > i.maxCost) return no("cap", `Above your ${money(i.maxCost)} limit per trade`);
   if (!i.agreed) return no("agree", "Tick the box to continue");
   if (i.network === "mainnet" && i.typed.trim().toUpperCase() !== MAINNET_PHRASE) return no("phrase", `Type ${MAINNET_PHRASE} to confirm`);

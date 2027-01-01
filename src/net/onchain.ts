@@ -149,7 +149,7 @@ export function checkDepositAmount(amount: string, c: Pick<ManagerCollateral, "d
 }
 
 // ---------- calldata ----------
-const ERC20 = new Interface(["function approve(address spender, uint256 amount) returns (bool)", "function allowance(address owner, address spender) view returns (uint256)", "function balanceOf(address owner) view returns (uint256)"]);
+const ERC20 = new Interface(["function mint(address to, uint256 amount)", "function approve(address spender, uint256 amount) returns (bool)", "function allowance(address owner, address spender) view returns (uint256)", "function balanceOf(address owner) view returns (uint256)"]);
 const ACTION_MANAGER = new Interface([
   "function deposit(address asset, uint256 amount, uint64 subaccountId, address fallbackRecipient) returns (uint256)",
   "function depositToNewSubaccount(address asset, uint256 amount, uint32 managerId, address owner) returns (uint256)",
@@ -158,6 +158,7 @@ const ACTION_MANAGER = new Interface([
 export const calldata = {
   approve: (spender: string, units: bigint) => ERC20.encodeFunctionData("approve", [getAddress(spender), units]),
   allowance: (owner: string, spender: string) => ERC20.encodeFunctionData("allowance", [getAddress(owner), getAddress(spender)]),
+  mint: (to: string, units: bigint) => ERC20.encodeFunctionData("mint", [getAddress(to), units]),
   balanceOf: (owner: string) => ERC20.encodeFunctionData("balanceOf", [getAddress(owner)]),
   deposit: (asset: string, units: bigint, subaccountId: number, fallback: string) => ACTION_MANAGER.encodeFunctionData("deposit", [getAddress(asset), units, BigInt(subaccountId), getAddress(fallback)]),
   depositNew: (asset: string, units: bigint, managerId: number, owner: string) => ACTION_MANAGER.encodeFunctionData("depositToNewSubaccount", [getAddress(asset), units, managerId, getAddress(owner)]),
@@ -206,11 +207,11 @@ export async function planDeposit(p: Eip1193, net: Network, from: string, c: Man
   const allowance = await readToken(p, c.erc20, calldata.allowance(from, net.actionManager));
   const steps: TxStep[] = [];
   const human = fromUnits(chk.units, c.decimals);
-  if (allowance < chk.units) steps.push({ kind: "approve", to: c.erc20, data: calldata.approve(net.actionManager, chk.units), label: `Approve ${human} USDC for Derive` });
+  if (allowance < chk.units) steps.push({ kind: "approve", to: c.erc20, data: calldata.approve(net.actionManager, chk.units), label: `Allow Derive to take ${human} USDC` });
   steps.push(
     target.kind === "new"
-      ? { kind: "deposit", to: net.actionManager, data: calldata.depositNew(c.assetAddress, chk.units, target.managerId, target.owner), label: `Deposit ${human} USDC into a new subaccount` }
-      : { kind: "deposit", to: net.actionManager, data: calldata.deposit(c.assetAddress, chk.units, target.subaccountId, target.fallback), label: `Deposit ${human} USDC into subaccount #${target.subaccountId}` },
+      ? { kind: "deposit", to: net.actionManager, data: calldata.depositNew(c.assetAddress, chk.units, target.managerId, target.owner), label: `Move ${human} USDC into your new account` }
+      : { kind: "deposit", to: net.actionManager, data: calldata.deposit(c.assetAddress, chk.units, target.subaccountId, target.fallback), label: `Move ${human} USDC into account #${target.subaccountId}` },
   );
   return { from: getAddress(from), units: chk.units, walletUnits, allowance, steps, route: { managerId, collateral: c } };
 }
@@ -240,11 +241,17 @@ export async function estimateDepositGas(p: Eip1193, plan: DepositPlan): Promise
   return { perStep, gasPriceWei, totalWei: perStep.reduce((a, b) => a + b, 0n) * gasPriceWei, approximate };
 }
 
-export async function sendStep(p: Eip1193, net: Network, from: string, s: TxStep): Promise<string> {
+export async function sendStep(p: Eip1193, net: Network, from: string, s: Pick<TxStep, "to" | "data">): Promise<string> {
   await ensureChain(p, net.chainId);
   const h = await p.request({ method: "eth_sendTransaction", params: [{ from: getAddress(from), to: getAddress(s.to), data: s.data, value: "0x0" }] });
   if (typeof h !== "string" || !/^0x[0-9a-fA-F]{64}$/.test(h)) throw new Error("The wallet did not return a transaction hash");
   return h;
+}
+
+/** Practice money: the testnet USDC lets anyone mint it. Never on a network with real money. */
+export function mintTestUsdc(p: Eip1193, net: Network, from: string, usd = 1000): Promise<string> {
+  if (net.id !== "testnet") return Promise.reject(new Error("Only practice USDC can be created"));
+  return sendStep(p, net, from, { to: net.usdc, data: calldata.mint(from, toUnits(String(usd), 6)) });
 }
 
 export async function waitReceipt(p: Eip1193, hash: string, opts: { timeoutMs?: number; pollMs?: number; sleep?: (ms: number) => Promise<void> } = {}): Promise<{ status: "success"; blockNumber: number }> {

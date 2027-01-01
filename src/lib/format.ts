@@ -28,6 +28,13 @@ export function movePct(from: number, to: number): { text: string; down: boolean
   return { text: (p >= 0 ? "↑" : "↓") + Math.abs(p) + "%", down: p < 0 };
 }
 
+/** A moment on the user's own clock: "Oct 30, 1:30 PM". */
+export function localTime(ms: number, now = Date.now()): string {
+  if (!(ms > 0)) return "—";
+  const d = new Date(ms);
+  return d.toLocaleString("en-US", { month: "short", day: "numeric", ...(d.getFullYear() === new Date(now).getFullYear() ? {} : { year: "numeric" }), hour: "numeric", minute: "2-digit" }).replace(/\u202f/g, " ");
+}
+
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 

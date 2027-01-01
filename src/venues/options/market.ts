@@ -2,7 +2,7 @@
 // Derive, plus the fee these exchanges take from options that pay out at the end.
 
 import { QUOTE_MAX_AGE_MS } from "../../config.ts";
-import { expiriesFor, liveQuote, pickTargets, smileFor, spotOf, targetsFor } from "../../lib/market.ts";
+import { expiriesFor, liveQuote, oddsFor, pickTargets, smileFor, spotOf, targetsFor } from "../../lib/market.ts";
 import { profitAt, spreadValue, type PayoffSpec } from "../../lib/payoff.ts";
 import { yearsUntil } from "../../lib/pricing.ts";
 import type { Asset } from "../../config.ts";
@@ -49,7 +49,7 @@ export function feedMarket(feed: OptionFeed, now: () => number): FeedMarket {
       feed.watch(w.coin, w.expiryKey);
     },
     status() {
-      if (feed.link() !== "open") return { ok: false, text: feed.link() === "connecting" ? `Connecting to ${feed.name}…` : `Can’t reach ${feed.name}. Trying again…` };
+      if (feed.link() !== "open") return { ok: false, down: feed.link() !== "connecting", text: feed.link() === "connecting" ? `Connecting to ${feed.name}…` : `Can’t reach ${feed.name}. Trying again…` };
       const all = feed.instruments(w.coin);
       if (all && !expiries().length) return { ok: false, text: `${feed.name} has no ${w.coin} options on sale right now` };
       if (w.expiryKey === null) return { ok: !!all, text: all ? `${feed.name} is connected` : "Getting the dates on sale…" };
@@ -73,7 +73,7 @@ export function feedMarket(feed: OptionFeed, now: () => number): FeedMarket {
       if (!q.quote) return { quote: null, fail: q.fail, smallest: q.smallest, profitAt: null };
       const a = afterEndFee(q.quote, feed.endFee);
       if (!(a.quote.maxProfit > 0)) return { quote: null, fail: "no-edge", profitAt: null };
-      return { ...a, fail: null, bookLimited: q.bookLimited };
+      return { ...a, fail: null, bookLimited: q.bookLimited, odds: oddsFor(a.quote, ins(), b.tk, now()) };
     },
   };
 }

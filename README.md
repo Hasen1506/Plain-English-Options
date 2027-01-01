@@ -6,7 +6,7 @@ Say what you think a coin will do, by tapping, and get a defined-risk options sp
 
 The app turns that into a listed debit spread, prices it from the live Derive v3 order book and shows what you can lose and make. You can place it on Derive's practice network with your own wallet.
 
-The **Perps** tab does the same for perpetual futures:
+The **Futures** tab ("Perps" below) does the same for perpetual futures. It is off until "Show futures (advanced)" is switched on under "Change the look", and always shown to anyone signed in with an open futures position or order on Derive:
 
 > I think **ETH** goes **UP**, risking **$100** at **5×**
 
@@ -29,12 +29,32 @@ The looks talk to an exchange only through the `FindMarket` interface in `src/st
 
 ### Other exchanges, prices only
 
-"Find me a trade" can also price the same idea on **Deribit** and **Delta Exchange India** (`src/venues/options/`). Neither can sign in or place an order, and nothing connects to them until they are picked.
+"Find me a trade" can also price the same idea on **Deribit** and **Delta Exchange India** (`src/venues/options/`). Neither can sign in or place an order, and nothing connects to them until they are picked or there is a trade on real prices to compare.
 
 - **Deribit:** public WebSocket, USDC-settled options only. The coin-settled ones pay in the coin, so their dollar loss has no fixed limit. Deribit's own [restricted list](https://support.deribit.com/hc/en-us/articles/25944487427741-Restricted-Jurisdictions) does not name India (checked 2027-01-01). Its terms allow market data for personal use only.
 - **Delta Exchange India:** public REST API, which allows calls from web pages. ETH and BTC. Trading fees come from its API, plus 18% GST. The fee at expiry uses the same rate and ceiling, per its [help page](https://www.delta.exchange/support/solutions/articles/80001177872-what-is-the-settlement-fee-).
 - Both take a fee from options that pay out at the end. It is included in "most you can make" and the break-even.
 - `scripts/record-option-feeds.ts` records the fixture used by the tests.
+
+### Advice, comparison and exit plans
+
+- **No good trade here** (`src/lib/costs.ts`): costs to get in are the fees plus what is paid above the exchange's own mark price. The result also shows what closing straight away would lose, with both gaps and both lots of fees. Above 10% of the money at risk, the screen says so first, and offers a later date or "Show it anyway".
+- **Cheapest exchange** (`src/venues/options/compare.ts`): on real prices, the same coin, direction, date and both strikes, at the largest size every exchange can sell, ranked by total cost with every fee in. Delta India's contracts end 4 hours later that day, and the screen says so. Orders only go to Derive.
+- **Chances** (`oddsFor` in `src/lib/market.ts`): the chance of any profit and of the full win, as the option prices imply them. Only in find mode and on the order screen, never on `check.html`.
+- **Exit plan** (`src/lib/plan.ts`): before the order, pick where to take the win and where to cut the loss. Both are on by default, at half. The app checks every 30 seconds with what selling would really bring (bid, ask and fees), needs two checks in a row, and alerts once per trade. It works only while the app is open with the wallet connected, and it never sells. Plans are kept in the browser.
+- **Looks**: new visitors get Questions. "Change the look" has the other three.
+
+### First-time users
+
+Most users are expected to know nothing about options, so:
+
+- **Back and refresh** (`src/start/nav.ts`): every answer is one step in the browser's history, with the answers stored in that step. Back closes an open sheet first. After an order, Back does not lead to its order screen again. Changing network signs the wallet out, so Back never does that to a connected wallet.
+- **The bad side is as loud as the good one:** the chance of losing money stands under the headline in the same size, on the answer and on the order screen. Trading words, contract names and order ids are only under "More details".
+- **After a sale** the app says what came back and what the trade won or lost (`soldText` in `src/ui/views.ts`), with the exact price paid if this device placed the trade, otherwise from Derive's average prices, which include the opening fees.
+- **One-tap trading** is offered after the first trade, not at sign-in.
+- **Times** are in the device's own time zone.
+- **Tips** (`readTip`): the name right before the strike must be Nifty or Bank Nifty; anything else is refused, never guessed.
+- `tests/e2e/newcomer.spec.ts` covers these, including text at twice the size on a 360px screen.
 
 ## How the answers become a trade
 
@@ -197,7 +217,7 @@ See "Funding mainnet" in `docs/qa-mainnet.md` sections 5–7. In short: hold USD
 ## Known limits
 
 - Without one-tap trading, a spread is three wallet signatures (so the unwind is ready).
-- History counts trades only: a spread held to expiry settles in cash and is not a trade, so it stays out of the realised P&L table.
+- History adds up the latest 200 trades plus what Derive paid out at expiry (`private/get_option_settlement_history`). An expired option whose opening trades are older than that is named, not counted. A fee at expiry, if Derive takes one, is not included.
 - WalletConnect is not built (needs a project id); use an injected wallet such as the MetaMask in-app browser.
 - RFQ execution is not used: testnet makers do not quote RFQs. `private/rfq_get_best_quote` is used as a no-signature margin and fee check before you confirm.
 - Perp liquidation price is an estimate from the subaccount's maintenance headroom assuming only that perp moves; options and other perps in the same subaccount move it too. Derive's own figure is shown in Portfolio when it reports one.

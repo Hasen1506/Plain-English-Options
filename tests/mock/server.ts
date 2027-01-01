@@ -104,6 +104,7 @@ interface Sub {
   positions: Map<string, Pos>;
   orders: Record<string, unknown>[];
   trades: Record<string, unknown>[];
+  settlements: Record<string, unknown>[];
   history: Record<string, unknown>[];
   perps: Map<string, PerpPos>;
   triggers: Record<string, unknown>[];
@@ -124,6 +125,17 @@ function makeState(scenario: string): Map<number, Sub> {
     s.triggers.push({ order_id: "trig-1", instrument_name: "ETH-PERP", direction: "sell", amount: "0.5", limit_price: String(Math.round(m * 0.85)), trigger_type: "stoploss", trigger_price: String(Math.round(m * 0.88)), trigger_price_type: "mark", order_status: "untriggered", order_type: "market", time_in_force: "gtc" });
     s.positions.set("ETH-20261127-2500-C", { amount: 1, avg: 100 });
   }
+  if (scenario === "expired") {
+    // a 2500/2700 call spread bought for $30, which ended at 2600, and one whose opening trades are unknown
+    const s = subs.get(87139)!, at = RECORDED_AT - 20 * 86_400_000, expiry = Math.floor(RECORDED_AT / 1000) - 5 * 86_400;
+    const leg = (k: number, direction: string, price: string, amount: string, value: string) => {
+      s.trades.push({ trade_id: `old-${k}`, order_id: `old-${k}`, instrument_name: `ETH-20261002-${k}-C`, direction, trade_price: price, trade_amount: "1", trade_fee: "1.5", timestamp: at });
+      s.settlements.push({ subaccount_id: 87139, instrument_name: `ETH-20261002-${k}-C`, amount, expiry, settlement_price: "2600", settlement_value: value, option_settlement_pnl: null, option_settlement_pnl_excl_fees: null });
+    };
+    leg(2500, "buy", "50", "1", "100");
+    leg(2700, "sell", "20", "-1", "0");
+    s.settlements.push({ subaccount_id: 87139, instrument_name: "BTC-20261002-90000-C", amount: "0.1", expiry, settlement_price: "80000", settlement_value: "0", option_settlement_pnl: null, option_settlement_pnl_excl_fees: null });
+  }
   if (scenario === "openorder") {
     subs.get(87139)!.orders.push({ order_id: "resting-1", instrument_name: "ETH-20261127-2500-C", direction: "buy", amount: "1", filled_amount: "0", limit_price: "100", order_status: "open", time_in_force: "gtc" });
   }
@@ -131,7 +143,7 @@ function makeState(scenario: string): Map<number, Sub> {
 }
 
 function newSub(id: number, ru: number, cash: number): Sub {
-  return { id, ru, cash, positions: new Map(), orders: [], trades: [], history: [], perps: new Map(), triggers: [], perpTraded: new Set() };
+  return { id, ru, cash, positions: new Map(), orders: [], trades: [], settlements: [], history: [], perps: new Map(), triggers: [], perpTraded: new Set() };
 }
 const optValue = (s: Sub) => [...s.positions.entries()].reduce((v, [n, p]) => v + p.amount * (tickers.get(n)?.mark ?? 0), 0);
 const subValue = (s: Sub, net: NetId = "testnet") => s.cash + optValue(s) + perpReqs(net, s.perps).upnl;
@@ -386,6 +398,8 @@ function privateAnswer(method: string, p: Record<string, unknown>, ctx: Conn): u
       return { subaccount_id: p.subaccount_id, orders: subOf(p.subaccount_id).orders };
     case "private/get_trade_history":
       return { subaccount_id: p.subaccount_id, trades: subOf(p.subaccount_id).trades };
+    case "private/get_option_settlement_history":
+      return { settlements: subOf(p.subaccount_id).settlements };
     case "private/cancel": {
       const s = subOf(p.subaccount_id);
       const i = s.orders.findIndex((o) => o.order_id === p.order_id);

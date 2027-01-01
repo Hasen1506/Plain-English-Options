@@ -4,7 +4,7 @@ import { MIN_EXPIRY_MS } from "../config.ts";
 import type { Instrument, Ticker } from "./ticker.ts";
 import type { BuilderState, QuoteResult } from "./state.ts";
 import { interpolateIv, probabilityAt, yearsUntil, type Direction, type SmilePoint } from "./pricing.ts";
-import { quoteForRisk, selectSpread, tradable } from "./spread.ts";
+import { quoteForRisk, selectSpread, tradable, type SpreadQuote } from "./spread.ts";
 import { expiryLabel, type ExpiryLabel } from "./format.ts";
 
 /** Expiries with at least one active, not-yet-deactivated option, far enough out. */
@@ -69,6 +69,20 @@ export function liveQuote(
   const r = quoteForRisk(sel.legs, s.risk);
   if (!r.ok) return { quote: null, fail: r.reason, probability, spot, smallest: r.smallest };
   return { quote: r.quote, fail: null, probability, spot, bookLimited: r.bookLimited };
+}
+
+export interface Odds {
+  any: number | null; // ends past break-even: any profit at all
+  full: number | null; // ends past the target: the most it can make
+}
+
+/** What the option prices themselves say about a trade's chances. */
+export function oddsFor(q: SpreadQuote, instruments: Instrument[], tickers: Record<string, Ticker>, now: number): Odds {
+  const { forward } = spotOf(tickers), { dir, K2, long } = q.legs, i = long.instrument;
+  if (!forward) return { any: null, full: null };
+  const smile = smileFor(instruments, tickers, i.expiryKey, i.type);
+  const at = (x: number) => probabilityAt(dir, forward, x, yearsUntil(i.expiry * 1000, now), smile);
+  return { any: at(q.breakeven), full: at(K2) };
 }
 
 /** Listed strikes past the current price, nearest first: the prices a spread can be aimed at. */

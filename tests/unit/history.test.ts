@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import fc from "fast-check";
-import { closedSpreads, parseOrders, parseTrades, summariseLegs, type TradeRow } from "../../src/lib/history.ts";
+import { closedSpreads, parseOrders, parseSettlements, parseTrades, settledAsTrades, summariseLegs, type TradeRow } from "../../src/lib/history.ts";
 
 const tr = (p: Partial<TradeRow> & { instrument: string; direction: "buy" | "sell"; price: number; amount: number }, i: number): TradeRow => ({ tradeId: `t${i}`, orderId: `o${i}`, fee: 0, timestamp: 1000 + i, realizedPnl: null, ...p });
 
@@ -30,10 +30,53 @@ describe("history parsing", () => {
     expect(spreads[0]!.long.instrument).toBe("ETH-20261016-2500-C");
   });
 
+  it("buying the same spread again after closing it is a second row, not one bigger one", () => {
+    const L = "ETH-20270129-1600-C", S = "ETH-20270129-1750-C";
+    const trip = (n: number, k: number) => [
+      tr({ instrument: L, direction: "buy", price: 119, amount: n, fee: 1 }, k),
+      tr({ instrument: S, direction: "sell", price: 53, amount: n, fee: 1 }, k + 1),
+      tr({ instrument: S, direction: "buy", price: 56, amount: n, fee: 1 }, k + 2),
+      tr({ instrument: L, direction: "sell", price: 116, amount: n, fee: 1 }, k + 3),
+    ];
+    const reopened = trip(0.5, 8).slice(0, 2);
+    const { spreads, open } = closedSpreads([...trip(0.71, 0), ...trip(1.43, 4), ...reopened]);
+    expect(spreads.map((s) => s.size)).toEqual([1.43, 0.71]); // newest first
+    expect(spreads[0]!.pnl).toBeCloseTo(-6 * 1.43 - 4, 9);
+    expect(spreads[1]!.pnl).toBeCloseTo(-6 * 0.71 - 4, 9);
+    expect(open.map((l) => l.net)).toEqual([0.5, -0.5]);
+  });
+
   it("legs that are still open are not counted as closed", () => {
     const { spreads, open } = closedSpreads([tr({ instrument: "A-20261016-1-C", direction: "buy", price: 1, amount: 1 }, 0), tr({ instrument: "A-20261016-2-C", direction: "sell", price: 0.5, amount: 1 }, 1)]);
     expect(spreads).toEqual([]);
     expect(open.map((l) => l.instrument).sort()).toEqual(["A-20261016-1-C", "A-20261016-2-C"]);
+  });
+});
+
+describe("spreads held to the end", () => {
+  const L = "ETH-20261016-2500-C", S = "ETH-20261016-2700-C", expiry = 1_792_137_600;
+  const open = (n: number, k = 0) => [tr({ instrument: L, direction: "buy", price: 50, amount: n, fee: 1 }, k), tr({ instrument: S, direction: "sell", price: 20, amount: n, fee: 1 }, k + 1)];
+  const row = (instrument_name: string, amount: number, at: number) => ({ instrument_name, amount: String(amount), expiry, settlement_price: String(at), settlement_value: String(amount * Math.max(0, at - Number(instrument_name.split("-")[2]))) });
+
+  it("pays out what the two options were worth, less what was paid", () => {
+    for (const [at, worth] of [[2400, 0], [2600, 100], [2900, 200]] as const) {
+      const trades = open(2), s = settledAsTrades(trades, parseSettlements({ settlements: [row(L, 2, at), row(S, -2, at)] }));
+      expect(s.unknown).toEqual([]);
+      const r = closedSpreads([...trades, ...s.closing]);
+      expect(r.spreads).toHaveLength(1);
+      expect(r.spreads[0]).toMatchObject({ heldToEnd: true, closedAt: expiry * 1000 });
+      expect(r.spreads[0]!.pnl).toBeCloseTo(2 * (worth - 30) - 2, 9);
+    }
+  });
+  it("an earlier round trip in the same spread keeps its own row", () => {
+    const first = [...open(1), tr({ instrument: L, direction: "sell", price: 60, amount: 1 }, 2), tr({ instrument: S, direction: "buy", price: 25, amount: 1 }, 3)];
+    const trades = [...first, ...open(2, 4)];
+    const r = closedSpreads([...trades, ...settledAsTrades(trades, parseSettlements({ settlements: [row(L, 2, 2600), row(S, -2, 2600)] })).closing]);
+    expect(r.spreads.map((x) => [x.size, x.heldToEnd])).toEqual([[2, true], [1, false]]);
+  });
+  it("without the opening trades it says so instead of inventing a profit", () => {
+    expect(settledAsTrades([], parseSettlements({ settlements: [row(L, 2, 2600), { instrument_name: "X" }, null] }))).toEqual({ closing: [], unknown: [L] });
+    expect(parseSettlements(null)).toEqual([]);
   });
 });
 

@@ -79,6 +79,7 @@ export interface SpreadQuote {
   longLimit: string; // fill-or-kill limit actually signed: ask + slippage
   shortLimit: string; // bid − slippage
   worstLoss: number; // n × (longLimit − shortLimit) + fees: the most Confirm can cost
+  halfLoss: number; // the most the first order alone can lose, if the second fails and nobody buys the first back
   debit: number; // per spread, = longPrice - shortPrice
   cost: number; // n × debit (premium paid)
   fees: number; // estimated Derive taker fees, both legs
@@ -101,7 +102,9 @@ export function takerFee(inst: Instrument, index: number, price: number, n: numb
 function legPrice(leg: Leg): { px: number; mark: boolean } {
   const t = leg.ticker;
   const book = leg.side === "buy" ? t.ask : t.bid;
-  if (book > 0) return { px: book, mark: false };
+  // an offer outside the exchange's own price band can't be traded against: the order is rejected
+  const reachable = leg.side === "buy" ? t.maxPrice === null || book <= t.maxPrice : t.minPrice === null || book >= t.minPrice;
+  if (book > 0 && reachable) return { px: book, mark: false };
   return { px: t.mark, mark: true };
 }
 
@@ -175,6 +178,7 @@ function quoteAt(legs: SpreadLegs, p: Priced, amount: string, belowMinimum: bool
     longLimit: toE18(longLimit) < toE18(longPrice) ? longPrice : longLimit,
     shortLimit: hasShort && toE18(shortLimit) > toE18(shortPrice) ? shortPrice : shortLimit,
     worstLoss,
+    halfLoss: Math.max(Number(longPrice), Number(longLimit)) * n + takerFee(li, idx, Math.max(Number(longPrice), Number(longLimit)), n),
     debit,
     cost,
     fees,
@@ -194,6 +198,12 @@ export function quoteSpread(legs: SpreadLegs, profitWanted: number, slippage = S
   const sized = sizeContracts((profitWanted + r.p.baseFees) / r.p.edge, r.p.sizing);
   if (!sized) return { ok: false, reason: "too-large" };
   return { ok: true, quote: quoteAt(legs, r.p, sized.amount, sized.belowMinimum, slippage) };
+}
+
+/** The spread at one exact size, which must already fit both instruments' steps. */
+export function quoteAmount(legs: SpreadLegs, amount: string, slippage = SLIPPAGE): { ok: true; quote: SpreadQuote } | { ok: false; reason: QuoteFail } {
+  const r = priceLegs(legs);
+  return r.ok ? { ok: true, quote: quoteAt(legs, r.p, amount, false, slippage) } : r;
 }
 
 /**

@@ -70,6 +70,19 @@ describe("DeriveClient", () => {
     c.close();
   });
 
+  it("waits and asks again when Derive says to slow down, and gives up after three times", async () => {
+    let n = 0, busy = 2;
+    const { Ctor } = fakeWs((r, s) => s.reply(++n <= busy ? { id: r.id, error: { code: -32000, message: "Rate limit exceeded: 0xabc-nonMatching", data: "Retry after 2250 ms" } } : { id: r.id, result: "ok" }));
+    const waits: number[] = [];
+    const c = new DeriveClient("ws://x", { WebSocketImpl: Ctor, setTimeoutFn: ((f: () => void, ms: number) => (ms === 2300 ? (waits.push(ms), setTimeout(f, 0)) : setTimeout(f, ms))) as never });
+    await expect(c.call("private/get_subaccounts")).resolves.toBe("ok");
+    expect(waits).toEqual([2300, 2300]);
+    n = 0;
+    busy = 99;
+    await expect(c.call("private/get_subaccounts")).rejects.toThrow(/Rate limit/);
+    expect(n).toBe(4);
+    c.close();
+  });
   it("times out a request that never gets an answer", async () => {
     vi.useFakeTimers();
     const { Ctor } = fakeWs(() => {});

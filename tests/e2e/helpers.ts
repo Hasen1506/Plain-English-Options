@@ -14,6 +14,9 @@ export interface WalletOpts {
   wallet?: boolean;
   /** "metamask-mobile": lowercase accounts, Sepolia unknown until added (4902 nested in -32603), hex-only personal_sign, strict typed data */
   flavour?: "desktop" | "metamask-mobile";
+  look?: string | null; // null: a new visitor with no saved look
+  newcomer?: boolean; // the futures switch is off, as for a real first visit; the default when look is null
+  feeds?: boolean; // the test serves Deribit and Delta itself
   usdc?: number; // wallet USDC balance (6 decimals)
 }
 
@@ -23,6 +26,13 @@ export async function openApp(page: Page, scenario = "default", opts: WalletOpts
   await page.route(/fonts\.(googleapis|gstatic)\.com/, (r) => r.abort());
   await page.clock.install({ time: RECORDED_AT + 60_000 });
   const w = opts.wallet !== false ? await injectWallet(page, sid, opts) : null;
+  // the sentence look unless a test picks another; no test reaches a real exchange
+  if (opts.look !== null) await page.addInitScript((l) => localStorage.getItem("peo.look") ?? localStorage.setItem("peo.look", l), opts.look ?? "sentence");
+  if (!(opts.newcomer ?? opts.look === null)) await page.addInitScript(() => localStorage.getItem("peo.advanced") ?? localStorage.setItem("peo.advanced", "1"));
+  if (!opts.feeds) {
+    await page.routeWebSocket("wss://www.deribit.com/ws/api/v2", (s) => s.close());
+    await page.route("https://api.india.delta.exchange/**", (r) => r.abort());
+  }
   const ws = `${MOCK}?scenario=${scenario}&sid=${sid}`;
   const hl = `${VENUES}/hl/{net}/${sid}`;
   // Circle's fee API (CORS open in real life): the recorded answer of 2026-10-08
@@ -67,7 +77,7 @@ export async function mockCall(sid: string, scenario: string, method: string, pa
   }
 }
 
-const ERC20 = new Interface(["function approve(address,uint256)", "function balanceOf(address) view returns (uint256)", "function allowance(address,address) view returns (uint256)"]);
+const ERC20 = new Interface(["function mint(address,uint256)", "function approve(address,uint256)", "function balanceOf(address) view returns (uint256)", "function allowance(address,address) view returns (uint256)"]);
 const AM = new Interface(["function deposit(address,uint256,uint64,address)", "function depositToNewSubaccount(address,uint256,uint32,address)"]);
 
 /** An injected EIP-1193 provider whose signatures come from a fixed test key held in Node, with a tiny fake chain for deposits. */
@@ -155,6 +165,7 @@ export async function injectWallet(page: Page, sid: string, opts: WalletOpts = {
           return hash;
         }
         const e = ERC20.parseTransaction({ data: tx.data });
+        if (e?.name === "mint") usdc += e.args[1] as bigint;
         if (e?.name === "approve") allowance = e.args[1] as bigint;
         const a = AM.parseTransaction({ data: tx.data });
         if (a) {
@@ -188,12 +199,13 @@ export async function connectWallet(page: Page, opts: { oneTap?: "skip" | "enabl
   await page.locator("#balBtn").click();
   await page.locator("#signIn").click();
   if (opts.oneTap === "none") return;
-  // after sign-in the app offers one-tap trading once
-  await expect(page.locator("#tapOn")).toBeVisible();
-  if (opts.oneTap === "enable") {
-    await page.locator("#tapOn").click();
-    await expect(page.locator("#sheet")).toBeHidden();
-  } else await page.locator("#tapLater").click();
+  await expect(page.locator("#balNet")).toHaveText(/Practice money|REAL MONEY/);
+  await expect(page.locator("#sheet")).toBeHidden(); // nothing is offered before the first trade
+  if (opts.oneTap !== "enable") return;
+  await page.locator("#balBtn").click();
+  await page.locator("#tapEnable").click();
+  await page.locator("#tapOn").click();
+  await expect(page.locator("#sheet")).toBeHidden();
 }
 
 type Peo = { __peo?: { state(): { net: string; q: { fail: string | null } } } };
@@ -233,5 +245,5 @@ export async function toReview(page: Page, risk = "$250") {
   await expect(place.or(review).first()).toBeVisible({ timeout: 15_000 });
   if (!(await review.count())) await place.first().click();
   await review.click({ timeout: 15_000 });
-  await expect(page.locator("#review .x-rh")).toBeVisible();
+  await expect(page.locator("#review .x-rh").first()).toBeVisible();
 }

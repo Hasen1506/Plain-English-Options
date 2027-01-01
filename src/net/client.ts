@@ -20,6 +20,13 @@ export class DeriveRpcError extends Error {
   }
 }
 
+/** How long Derive asks to wait after too many requests; null for any other error. */
+export function retryAfterMs(e: unknown): number | null {
+  if (!(e instanceof DeriveRpcError) || !/^rate limit exceeded/i.test(e.message)) return null;
+  const ms = Number(/retry after (\d+)\s*ms/i.exec(e.message)?.[1] ?? 1000);
+  return Math.min(ms, 5000) + 50;
+}
+
 export type Status = "connecting" | "open" | "closed";
 
 interface WsLike {
@@ -199,8 +206,17 @@ export class DeriveClient {
   }
 
   async call<T = unknown>(method: string, params: object = {}): Promise<T> {
-    await this.ready();
-    return this.callRaw<T>(method, params);
+    for (let tries = 0; ; tries++) {
+      await this.ready();
+      try {
+        return await this.callRaw<T>(method, params);
+      } catch (e) {
+        // "slow down": the exchange did nothing with the request, so sending it again is safe
+        const wait = retryAfterMs(e);
+        if (wait === null || tries >= 3) throw e;
+        await new Promise<void>((r) => void this.opts.setTimeoutFn(r, wait));
+      }
+    }
   }
 
   /** public/get_all_instruments, following pagination to the end. */

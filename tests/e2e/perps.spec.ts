@@ -42,6 +42,7 @@ test.describe("perps: markets and the plain-English builder", () => {
     expect(q.n).toBeCloseTo(Math.floor((500 / q.entry) * 1000) / 1000, 9);
     await expect(page.locator("#perpSize")).toContainText(`Buy ${q.amount}`);
     await expect(page.locator("#perpFunding")).toContainText("/yr");
+    await expect(page.locator("#perpFunding")).toContainText(/You (pay|receive) .* a day, .* a month/);
     await expect(page.locator("#perpFee")).toContainText("taker");
     await expect(page.locator("#perpLoss")).toContainText("you have lost the $");
     await expect(page.locator("#perpConfirm")).toHaveText("Connect wallet to trade");
@@ -137,10 +138,10 @@ test.describe("perps: trading", () => {
     await connectWallet(page);
     await toPerps(page);
     await page.locator("#perpDeposit").click();
-    await expect(page.locator("#sheetBody")).toContainText("Deposit");
+    await expect(page.locator("#sheetBody")).toContainText("Add practice money");
     await page.locator("#sheetClose").click();
     await page.locator("#perpWithdraw").click();
-    await expect(page.locator("#sheetBody")).toContainText("Withdraw");
+    await expect(page.locator("#sheetBody")).toContainText("Take money out");
   });
 
   test("Check order (no trade) signs the perp order and sends it only to private/order_debug", async ({ page }) => {
@@ -165,7 +166,7 @@ test.describe("perps: trading", () => {
     await page.locator("#closeAllPos").click();
     await expect(page.locator("#portStep")).toContainText("2 of 2 positions closed", { timeout: 15_000 });
     await expect(page.locator("#perpPortfolio")).toContainText("No perp positions.", { timeout: 10_000 });
-    await expect(page.locator("#portfolio")).toContainText("No open positions.");
+    await expect(page.locator("#portfolio")).toContainText("You have no open trades.");
     await expect(page.locator("#perpTriggers")).toHaveCount(0);
   });
 
