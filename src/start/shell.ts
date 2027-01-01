@@ -7,18 +7,20 @@
 import { escapeHtml as h, money, price, usd2, type ExpiryLabel } from "../lib/format.ts";
 import type { Direction } from "../lib/pricing.ts";
 import type { SpreadQuote } from "../lib/spread.ts";
+import { MAX_COST_SHARE, closeNowCost, entryCost } from "../lib/costs.ts";
+import type { Comparison } from "../venues/options/compare.ts";
 import { CHARGES, DEFAULT_BROKERAGE, INDICES, checkTrade, readTip, type IndexId } from "./charges.ts";
 import { patch } from "./patch.ts";
 
 export const LOOKS = [
+  { id: "questions", name: "Questions" }, // what a new user gets
   { id: "sentence", name: "Sentence" },
-  { id: "questions", name: "Questions" },
   { id: "ladder", name: "Ladder" },
   { id: "bill", name: "Receipt" },
 ] as const;
 export type Look = (typeof LOOKS)[number]["id"];
 export const LOOK_KEY = "peo.look";
-export const parseLook = (v: string | null | undefined): Look => LOOKS.find((l) => l.id === v)?.id ?? "sentence";
+export const parseLook = (v: string | null | undefined): Look => LOOKS.find((l) => l.id === v)?.id ?? LOOKS[0].id;
 
 export interface Want {
   coin: string;
@@ -36,6 +38,8 @@ export interface FindAnswer {
   /** What the exchange takes if the trade wins outright; already inside the quote. */
   endFee?: number;
   profitAt: ((x: number) => number) | null;
+  /** The same trade on the other exchanges. Real prices only. */
+  compare?: Comparison | null;
 }
 
 /** What find mode needs from the live app. */
@@ -93,6 +97,14 @@ interface Result {
   lines: { l: string; v: string }[];
   foot: string;
   pnl: (x: number) => number;
+  compare?: Comparison | null;
+}
+/** Why there is no result, and the ways out. */
+interface Trouble {
+  title?: string;
+  note: string;
+  fixes?: { do: string; v: string; t: string }[];
+  compare?: Comparison | null;
 }
 
 const FIND: Key[] = ["coin", "dir", "when", "far", "risk"];
@@ -119,6 +131,8 @@ export function createShell(o: ShellOptions) {
   let mode: Mode = M ? "" : "check";
   let open: Key | null = null; // the question being edited; otherwise the first unanswered one
   let A: Partial<Record<Key, string>> = {};
+  let anyway = false; // the user asked to see a trade the app advised against
+  let looksOpen = false;
   let tipOpen = false, tip = "", note = "", size = "", brok = String(DEFAULT_BROKERAGE);
 
   const allAtOnce = () => look === "ladder" || look === "bill"; // these looks show every answer on one page
@@ -247,21 +261,32 @@ export function createShell(o: ShellOptions) {
   }
 
   // ---------- results ----------
-  function result(): Result | { note: string; fix?: { t: string; v: string } } | null {
+  function result(): Result | Trouble | null {
     if (!complete()) return null;
     return mode === "find" ? findResult() : checkResult();
   }
-  function findResult(): Result | { note: string; fix?: { t: string; v: string } } {
+  function findResult(): Result | Trouble {
     const a = M!.answer(), q = a.quote, e = expiry()!, name = coin()!;
     if (!q) {
       if (a.fail === "risk-too-small" && a.smallest) {
         const up = Math.ceil(a.smallest);
-        return { note: `The smallest trade like this can cost ${whole(up)}, which is more than your ${whole(risk()!)} limit.`, fix: { t: `Use ${whole(up)} instead`, v: String(up) } };
+        return { note: `The smallest trade like this can cost ${whole(up)}, which is more than your ${whole(risk()!)} limit.`, fixes: [{ do: "pick", v: `risk:${up}`, t: `Use ${whole(up)} instead` }] };
       }
       if (a.fail === "no-book") return { note: "Nobody is offering this trade right now. Try another price or date." };
       if (a.fail === "no-data" || a.fail === "no-instruments" || a.fail === "no-price") return { note: "Getting live prices…" };
       return { note: "There is no sensible price for this trade right now. Try another price or date." };
     }
+    const c = entryCost(q, a.endFee);
+    if (c.tooMuch && !anyway) {
+      const dates = M!.expiries(), later = dates[dates.findIndex((x) => x.key === e.key) + 1];
+      return {
+        title: "No good trade here",
+        note: `You could lose ${money(q.maxLoss)}, and ${money(c.cost)} of that is fees and the gap between buying and selling prices. Costs are eating this idea before the price even moves.${later ? " They usually take less from trades with more time left." : ""}`,
+        fixes: [...(later ? [{ do: "pick", v: `when:${later.key}`, t: `Try ${later.short}` }] : []), { do: "anyway", v: "", t: "Show it anyway" }],
+        compare: a.compare,
+      };
+    }
+    const quit = closeNowCost(q);
     const up = q.legs.dir === "up", past = up ? "above" : "below", other = up ? "below" : "above", T = up ? "call" : "put";
     return {
       head: `Pay ${money(q.maxLoss)}. Get up to ${money(q.maxLoss + q.maxProfit)} back.`,
@@ -274,7 +299,10 @@ export function createShell(o: ShellOptions) {
         { tone: "mid", where: `Ends at ${price(q.breakeven)}`, what: "You get your money back" },
         { tone: "bad", where: `Ends ${other} ${price(q.legs.K1)}`, what: `You lose ${money(q.maxLoss)}` },
       ],
+      compare: a.compare,
       lines: [
+        { l: "Costs to get in, already counted", v: `${usd2(c.cost)} (${Math.round(c.share * 100)}%)` },
+        { l: "If you closed right away, you would lose about", v: quit === null ? "Nobody is buying it back" : usd2(quit) },
         { l: "Buy", v: `${price(q.legs.K1)} ${T} at ${unit(q.longPrice)}` },
         { l: "Sell", v: `${price(q.legs.K2)} ${T} at ${unit(q.shortPrice)}` },
         { l: "Size", v: `${Number(q.amount)} ${name}` },
@@ -283,7 +311,7 @@ export function createShell(o: ShellOptions) {
         { l: "If prices move first, it never costs more than", v: usd2(q.worstLoss) },
         { l: "Ends", v: e.long },
       ],
-      foot: (a.bookLimited ? "This is smaller than your limit because that is all that is for sale right now. " : "") + "This is arithmetic on live prices. It does not say the trade is a good idea.",
+      foot: (c.tooMuch ? `Costs take more than ${Math.round(MAX_COST_SHARE * 100)}% of what you could lose, which is a lot. ` : "") + "The most you can make is only paid at the end: if the price gets there early, selling then pays less. " + (a.bookLimited ? "This is smaller than your limit because that is all that is for sale right now. " : "") + "This is arithmetic on live prices. It does not say the trade is a good idea.",
       pnl: a.profitAt!,
     };
   }
@@ -330,10 +358,21 @@ export function createShell(o: ShellOptions) {
   const FIELD: Partial<Record<Key, string>> = { risk: "Or type it", now: "Level now", strike: "Strike", price: "Price of one unit", lots: "Lots" };
   const card = (q: Question, next = true) => `<div class="s-ask" id="ask-${q.k}"><h2>${h(q.title)}</h2>${q.help ? `<p>${h(q.help)}</p>` : ""}${q.opts.length ? `<div class="s-opts${q.opts.length > 5 ? " is-many" : ""}">${optBtns(q)}</div>` : ""}${field(q, FIELD[q.k] ?? "", next)}</div>`;
   const zones = (r: Result) => `<div class="s-zones">${r.zones.map((z) => `<div class="s-zone is-${z.tone}">${svg(z.tone === "mid" ? ICON.level : (z.tone === "good") === ((mode === "find" ? dir() : callSide()) === "up") ? ICON.up : ICON.down)}<div><b>${h(z.what)}</b><span>${h(z.where)}</span></div></div>`).join("")}</div>`;
-  const lines = (r: Result) => `<dl class="s-lines">${r.lines.map((n) => `<div><dt>${h(n.l)}</dt><dd>${h(n.v)}</dd></div>`).join("")}</dl>`;
+  const lines = (r: Result) => `<dl class="s-lines">${r.lines.map((n) => `<div><dt>${h(n.l)}</dt><dd>${h(n.v)}</dd></div>`).join("")}</dl>${cheapest(r.compare)}`;
+  function cheapest(c: Comparison | null | undefined): string {
+    if (!c) return "";
+    const here = M!.exchange(), best = c.rows.find((x) => x.id === c.best), waiting = c.rows.some((x) => x.total === null && x.why.endsWith("…"));
+    const only = c.rows.filter((x) => x.total !== null).length < 2;
+    const head = only ? (waiting ? "Checking other exchanges…" : "No price for this exact trade elsewhere") : !best ? "The same price elsewhere" : best.id === here.id ? `${here.name} is cheapest` : `${money(c.saving)} cheaper on ${best.name}`;
+    const off = c.rows.filter((x) => x.total !== null && x.endsLater !== 0);
+    return (
+      `<div class="s-cmp" id="compare"><b>${h(head)}</b><dl class="s-lines">${c.rows.map((x) => `<div${x.id === c.best ? ' class="is-best"' : ""}><dt>${h(x.name)}</dt><dd>${x.total === null ? `<small>${h(x.why)}</small>` : h(usd2(x.total))}</dd></div>`).join("")}</dl>` +
+      `<p class="s-small">Total to pay for the same trade (${h(String(Number(c.size)))} ${h(coin()!)}), every fee included.${off.map((x) => ` ${h(x.name)}’s ends ${Math.abs(x.endsLater)} hours ${x.endsLater > 0 ? "later" : "earlier"} that day.`).join("")} This app can only order on Derive.</p></div>`
+    );
+  }
 
-  function trouble(r: { note: string; fix?: { t: string; v: string } }): string {
-    return `<div class="s-note" role="status">${h(r.note)}</div>${r.fix ? btn("pick", `risk:${r.fix.v}`, h(r.fix.t), "s-go") : ""}`;
+  function trouble(r: Trouble): string {
+    return `<div class="s-note" role="status">${r.title ? `<b class="s-stop">${h(r.title)}</b>` : ""}${h(r.note)}</div>${(r.fixes ?? []).map((f) => btn(f.do, f.v, h(f.t), f.do === "anyway" ? "s-link" : "s-go")).join("")}${cheapest(r.compare)}`;
   }
   function place(): string {
     if (mode !== "find") return "";
@@ -481,6 +520,7 @@ export function createShell(o: ShellOptions) {
   // ---------- actions ----------
   const set = (k: Key, v: string) => {
     A = { ...A, [k]: v };
+    anyway = false;
     if (k === "idx") {
       // another index has other levels and lots
       delete A.now;
@@ -513,7 +553,14 @@ export function createShell(o: ShellOptions) {
   function act(what: string, v: string) {
     const [a = "", b = "", c = ""] = v.split(":");
     switch (what) {
+      case "looks":
+        looksOpen = !looksOpen;
+        break;
+      case "anyway":
+        anyway = true;
+        break;
       case "look":
+        looksOpen = false;
         look = parseLook(v);
         open = null;
         try {
@@ -525,6 +572,7 @@ export function createShell(o: ShellOptions) {
       case "mode":
         mode = v as Mode;
         A = {};
+        anyway = false;
         open = null;
         tipOpen = false;
         note = tip = size = "";
@@ -593,6 +641,7 @@ export function createShell(o: ShellOptions) {
     else if (k === "brok") brok = el.value;
     else {
       A = { ...A, [k]: el.value };
+      anyway = false;
       if (!allAtOnce()) open = k as Key; // stay on this question until Next
     }
     push();
@@ -629,7 +678,9 @@ export function createShell(o: ShellOptions) {
     document.body.dataset.tone = String(tone);
     patch(
       o.root,
-      `<div class="s-looks" role="group" aria-label="Look">${LOOKS.map((l) => btn("look", l.id, l.name, "", ` aria-pressed="${l.id === look}"`)).join("")}</div><div class="s-page s-page--${mode || "home"}">${body}</div>`,
+      `<div class="s-page s-page--${mode || "home"}">${body}</div><div class="s-change">${btn("looks", "", "Change the look", "s-link", ` aria-expanded="${looksOpen}"`)}` +
+        (looksOpen ? `<div class="s-looks" role="group" aria-label="Look">${LOOKS.map((l) => btn("look", l.id, l.name, "", ` aria-pressed="${l.id === look}"`)).join("")}</div>` : "") +
+        `</div>`,
     );
   }
 

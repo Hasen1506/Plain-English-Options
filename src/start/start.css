@@ -29,7 +29,10 @@ body > main > .s { padding: 20px 20px 48px; }
 .s button:focus-visible, .s input:focus-visible { outline: 3px solid currentColor; outline-offset: 2px; }
 .s h1, .s h2, .s p, .s dl, .s dd { margin: 0; }
 .s svg { width: 22px; height: 22px; flex: none; }
-.s-looks { display: grid; grid-template-columns: repeat(4, 1fr); gap: 2px; padding: 3px; border-radius: 999px; background: rgba(255,255,255,.72); color: #151515; margin-bottom: 18px; }
+.s-looks { display: grid; grid-template-columns: repeat(4, 1fr); gap: 2px; padding: 3px; border-radius: 999px; background: rgba(255,255,255,.72); color: #151515; }
+.s-change { margin-top: 28px; display: flex; flex-direction: column; gap: 10px; align-items: center; }
+.s .s-change .s-link { align-self: center; }
+.s-change .s-looks { width: 100%; box-sizing: border-box; }
 .s-looks button { min-height: 44px; border-radius: 999px; font: 500 14px/1 "Geist", system-ui, sans-serif; }
 .s-looks button[aria-pressed="true"] { background: #1d1d1f; color: #fff; }
 .s-page { display: flex; flex-direction: column; gap: 16px; }
@@ -72,6 +75,12 @@ body > main > .s { padding: 20px 20px 48px; }
 .s-lines dd { font-weight: 600; text-align: right; flex: none; max-width: 60%; }
 .s-assume { display: grid; gap: 8px; }
 .s-note { background: #FCEBC4; color: #6b4500; border-radius: 14px; padding: 12px 14px; font-size: 15px; font-weight: 500; }
+.s-stop { display: block; font-size: 22px; line-height: 1.2; margin-bottom: 6px; color: #3d2800; }
+.s-cmp { --line: #e2e0db; background: #fff; border: 1px solid #e2e0db; color: #151515; border-radius: var(--r); padding: 14px 16px; display: flex; flex-direction: column; gap: 4px; }
+.s-cmp .s-lines { background: none !important; padding: 0 !important; }
+.s-cmp dd small { font-weight: 400; color: #555; }
+.s-cmp .is-best dt::after { content: "cheapest"; margin-left: 8px; font-size: 12px; font-weight: 600; background: #BDEFCB; color: #123d20; border-radius: 999px; padding: 2px 8px; }
+.s-cmp .s-small { color: #555; margin: 6px 0 0; }
 .s-small { font-size: 14px; }
 .s-result .s-small { color: var(--muted); }
 .s-tip label { font-weight: 600; }

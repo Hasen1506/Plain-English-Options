@@ -196,6 +196,12 @@ export function quoteSpread(legs: SpreadLegs, profitWanted: number, slippage = S
   return { ok: true, quote: quoteAt(legs, r.p, sized.amount, sized.belowMinimum, slippage) };
 }
 
+/** The spread at one exact size, which must already fit both instruments' steps. */
+export function quoteAmount(legs: SpreadLegs, amount: string, slippage = SLIPPAGE): { ok: true; quote: SpreadQuote } | { ok: false; reason: QuoteFail } {
+  const r = priceLegs(legs);
+  return r.ok ? { ok: true, quote: quoteAt(legs, r.p, amount, false, slippage) } : r;
+}
+
 /**
  * The biggest spread that can never cost more than `risk`, counting fees and the
  * worst price the signed orders allow, and no bigger than what is on the book.

@@ -22,7 +22,7 @@ describe("views", () => {
     const L = mkInst({ strike: 2500, type: "C" }), S = mkInst({ strike: 3000, type: "C" });
     const r = quoteSpread({ dir: "up", long: { instrument: L, ticker: mkTicker({ ask: 233.7 }), side: "buy" }, short: { instrument: S, ticker: mkTicker({ bid: 58.3 }), side: "sell" }, K1: 2500, K2: 3000, width: 500 }, 1000);
     if (!r.ok) throw new Error();
-    const m = { q: r.quote, asset: "ETH", target: 3000, dateLong: "Nov 27, 2026", probability: 0.2, netName: "Testnet", mainnet: false, subs: [{ id: 87138, riskUniverse: 0, managerId: 0, value: 0, initialMargin: 0, ...M, positions: [], openOrders: [] }], selectedSub: null, assetRU: 1, connected: true, balance: null, preTrade: null, createUrl: "https://testnet.app.derive.xyz" };
+    const m = { q: r.quote, asset: "ETH", target: 3000, dateLong: "Nov 27, 2026", probability: 0.2, netName: "Testnet", mainnet: false, subs: [{ id: 87138, riskUniverse: 0, managerId: 0, value: 0, initialMargin: 0, ...M, positions: [], openOrders: [] }], selectedSub: null, assetRU: 1, connected: true, balance: null, plan: { up: 0.5, down: 0.5 }, preTrade: null, createUrl: "https://testnet.app.derive.xyz" };
     expect(reviewHtml(m)).toContain('id="noSubHint"');
     expect(reviewHtml({ ...m, subs: [{ ...m.subs[0]!, id: 87139, riskUniverse: 1 }] })).not.toContain('id="noSubHint"');
     expect(reviewHtml({ ...m, mainnet: true })).toContain("Real money");
@@ -52,7 +52,7 @@ describe("views", () => {
     const L = mkInst({ strike: 2500, type: "C" }), S = mkInst({ strike: 3000, type: "C" });
     const r = quoteSpread({ dir: "up", long: { instrument: L, ticker: mkTicker({ ask: 233.7 }), side: "buy" }, short: { instrument: S, ticker: mkTicker({ bid: 58.3 }), side: "sell" }, K1: 2500, K2: 3000, width: 500 }, 1000);
     if (!r.ok) throw new Error();
-    const m = { q: r.quote, asset: "ETH", target: 3000, dateLong: "Nov 27, 2026", probability: 0.2, netName: "Testnet", mainnet: false, subs: [], selectedSub: null, assetRU: 1, connected: false, balance: null, preTrade: null, createUrl: "" };
+    const m = { q: r.quote, asset: "ETH", target: 3000, dateLong: "Nov 27, 2026", probability: 0.2, netName: "Testnet", mainnet: false, subs: [], selectedSub: null, assetRU: 1, connected: false, balance: null, plan: { up: 0.5, down: 0.5 }, preTrade: null, createUrl: "" };
     expect(reviewHtml(m)).toContain("Not connected");
     const on = reviewHtml({ ...m, connected: true, wallet: "0x95B0000000000000000000000000000000008Da8" });
     expect(on).toContain("0x95B0…8Da8");

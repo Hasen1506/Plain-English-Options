@@ -1,6 +1,8 @@
 // HTML builders for the review, result and portfolio screens. Pure string
 // functions (escaped), so they can be unit-tested without a DOM.
 
+import { closeNowCost } from "../lib/costs.ts";
+import { PLAN_SHARES, type Plan } from "../lib/plan.ts";
 import type { SpreadQuote } from "../lib/spread.ts";
 import { chartPoints, profitAt, type PayoffSpec } from "../lib/payoff.ts";
 import { escapeHtml as h, money, pct, price, signedMoney, usd2 } from "../lib/format.ts";
@@ -55,6 +57,7 @@ export interface ReviewModel {
   createUrl: string;
   oneTap?: boolean; // orders signed by the one-tap session key
   maxCost?: number | null; // optional mainnet per-trade limit
+  plan: { up: number; down: number }; // shares of the most to make / to lose; 0 = no alert
   wallet?: string | null; // the Derive wallet address, when connected
 }
 
@@ -63,8 +66,21 @@ const UP_IC = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke
 const DN_IC = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7l6 6 4-4 8 8M15 17h6v-6"/></svg>';
 const MID_IC = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12h15M14 7l5 5-5 5"/></svg>';
 
+/** Chosen before the money is in, when it is easiest to be honest about it. */
+function planHtmlFor(m: ReviewModel): string {
+  const pick = (id: string, on: number, sum: number, sign: string) =>
+    `<select id="${id}" class="x-pick">${PLAN_SHARES.map((s) => `<option value="${s}"${s === on ? " selected" : ""}>${s ? `${sign}${h(usd2(s * sum))} (${s * 100}%)` : "No alert"}</option>`).join("")}</select>`;
+  return (
+    `<div class="x-card x-plan"><h2>When will you get out?</h2><p class="x-step">Decide now. The app stays quiet until one of these is reached, then tells you once.</p>` +
+    `<dl class="x-rows"><div><dt><label for="planUp">Take the win at</label></dt><dd>${pick("planUp", m.plan.up, m.q.maxProfit, "+")}</dd></div>` +
+    `<div><dt><label for="planDown">Cut the loss at</label></dt><dd>${pick("planDown", m.plan.down, m.q.maxLoss, "−")}</dd></div></dl>` +
+    `<p class="x-step">It can only check while this app is open and your wallet is connected. It never sells for you.</p></div>`
+  );
+}
+
 export function reviewHtml(m: ReviewModel): string {
   const q = m.q, up = q.legs.dir === "up", spec = specOf(q);
+  const quit = closeNowCost(q);
   const midP = (q.legs.K1 + q.legs.K2) / 2;
   const ch = chartSvg(q);
   const li = q.legs.long.instrument.name, si = q.legs.short.instrument.name;
@@ -111,6 +127,7 @@ export function reviewHtml(m: ReviewModel): string {
     `<div><dt>Maximum profit</dt><dd class="x-up">${h(usd2(q.maxProfit))}</dd></div>` +
     `<div><dt>Maximum loss</dt><dd class="x-dn">${h(usd2(q.maxLoss))}</dd></div>` +
     `<div><dt>Derive fees</dt><dd>${h(usd2(q.fees))} · taker, both legs</dd></div>` +
+    `<div><dt>If you closed right away</dt><dd>${quit === null ? "Nobody is buying it back now" : `You would lose about ${h(usd2(quit))}`}</dd></div>` +
     `<div><dt>Breakeven</dt><dd>${h(price(q.breakeven))}</dd></div>` +
     `<div><dt>Chance it happens</dt><dd>${m.probability === null ? "—" : h(pct(m.probability))} · at ${h(price(m.target))}</dd></div>` +
     (q.belowMinimum ? `<div><dt>Size</dt><dd>Exchange minimum (${h(q.amount)} contracts), so the payout is ${h(money(q.maxProfit))}</dd></div>` : "") +
@@ -122,6 +139,7 @@ export function reviewHtml(m: ReviewModel): string {
     `<div><dt>Settlement</dt><dd>Cash settled · Derive margin rules</dd></div>`;
   return (
     `<div class="x-review">${left}<div class="x-rcol"><div class="x-card x-det-card"><dl class="x-rows">${rows}</dl>${noSubHint}</div>` +
+    planHtmlFor(m) +
     (m.mainnet
       ? `<div class="x-real" role="alert">Real money on Derive mainnet. Type <b>REAL MONEY</b> to enable Confirm.<input id="realIn" autocomplete="off" spellcheck="false" aria-label="Type REAL MONEY to confirm"></div>`
       : "") +
@@ -197,7 +215,36 @@ export function describeOption(name: string): { asset: string; date: string; str
   return { asset: m[1]!, date: `${mo} ${Number(m[4])}`, strike: Number(m[5]!.replace("_", ".")), type: m[6] as "C" | "P" };
 }
 
-export function portfolioHtml(sub: SubaccountInfo | null, netName: string, connected: boolean, o: { mainnet?: boolean; maxCost?: number | null; leverageCap?: number; leverageMax?: number; hasPositions?: boolean } = {}): string {
+/** The two ends of a spread, from what was paid for it. */
+const limits = (a: Position, b: Position, da: ReturnType<typeof describeOption>, db: ReturnType<typeof describeOption>): string => {
+  if (!da || !db) return "";
+  const paid = a.amount * (a.averagePrice - b.averagePrice), most = a.amount * Math.abs(da.strike - db.strike) - paid;
+  return paid > 0 && most > 0 ? `<p class="x-step">Before fees, this can lose at most ${h(usd2(paid))} and make at most ${h(usd2(most))}. It ends ${h(da.date)}, 08:00 UTC.</p>` : "";
+};
+
+/** What the user planned, on the position's own card. */
+const planLine = (p: Plan | undefined): string =>
+  !p
+    ? ""
+    : `<p class="x-step" data-plan>${p.hit ? `Your plan was reached (${h(signedMoney(p.hit.pnl))}).` : p.up || p.down ? `Your plan: ${[p.up ? `take the win at +${h(usd2(p.up * p.most))}` : "", p.down ? `cut the loss at −${h(usd2(p.down * p.paid))}` : ""].filter(Boolean).join(", ")}.` : "You chose no alerts for this trade."}</p>`;
+
+/** At most one alert, the worst news first; otherwise a reminder that plans can't be checked. */
+export function alertHtml(hits: Plan[], unchecked: number): string {
+  const p = [...hits].sort((a, b) => Number(a.hit!.side === "up") - Number(b.hit!.side === "up"))[0];
+  if (p) {
+    const d = describeOption(p.long), up = p.hit!.side === "up";
+    return (
+      `<div class="x-alert${up ? "" : " is-down"}" role="alert"><p><b>Your ${h(d ? `${d.asset} ${d.date}` : "")} trade reached your plan.</b> It is ${up ? "up" : "down"} about ${h(usd2(Math.abs(p.hit!.pnl)))} if you sell now. ` +
+      `${up ? "You said you would take the win here." : "Before you bought it, you said you would cut the loss here."}</p>` +
+      `<div class="x-sheet__btns"><button type="button" class="x-edit" data-alert="ok">Keep it, don’t ask again</button><button type="button" class="x-buy" data-alert="see">See the trade</button></div></div>`
+    );
+  }
+  return unchecked
+    ? `<div class="x-alert is-quiet"><p>You have ${unchecked === 1 ? "an open trade" : `${unchecked} open trades`} with an exit plan. Connect your wallet so the app can check ${unchecked === 1 ? "it" : "them"}.</p><div class="x-sheet__btns"><button type="button" class="x-edit" data-alert="connect">Connect</button></div></div>`
+    : "";
+}
+
+export function portfolioHtml(sub: SubaccountInfo | null, netName: string, connected: boolean, o: { mainnet?: boolean; maxCost?: number | null; leverageCap?: number; leverageMax?: number; hasPositions?: boolean; plans?: Plan[] } = {}): string {
   if (!connected) return connectEmptyHtml("portfolio", netName);
   if (!sub) return `<div class="x-card"><h2>Portfolio</h2><p class="x-empty">No subaccount selected.</p></div>`;
   const { pairs, singles } = pairSpreads(sub.positions);
@@ -208,7 +255,7 @@ export function portfolioHtml(sub: SubaccountInfo | null, netName: string, conne
     const da = describeOption(a.instrument), db = describeOption(b.instrument);
     const name = da && db ? `${h(da.asset)} ${da.type === "C" ? "call" : "put"} spread · ${h(price(da.strike))} → ${h(price(db.strike))}` : "Spread";
     const pl = a.unrealizedPnl + b.unrealizedPnl;
-    return `<article class="x-pos"><header><span><b>${name}</b><small>${da ? "Expires " + h(da.date) : ""} · ${Math.abs(a.amount)} per leg</small></span>${pnlB(pl)}</header>${leg(a)}${leg(b)}<div class="x-pos__acts"><button type="button" class="x-edit x-small" data-close-spread="${h(a.instrument)}|${h(b.instrument)}">Close spread</button></div></article>`;
+    return `<article class="x-pos"><header><span><b>${name}</b><small>${da ? "Expires " + h(da.date) : ""} · ${Math.abs(a.amount)} per leg</small></span>${pnlB(pl)}</header>${leg(a)}${leg(b)}${limits(a, b, da, db)}${planLine(o.plans?.find((p) => p.long === a.instrument && p.short === b.instrument))}<div class="x-pos__acts"><button type="button" class="x-edit x-small" data-close-spread="${h(a.instrument)}|${h(b.instrument)}">Close spread</button></div></article>`;
   };
   const singleCard = (p: Position) => {
     const d = describeOption(p.instrument);

@@ -348,3 +348,9 @@ body.is-mainnet .x-bal { box-shadow: 0 0 0 2px #b3261e; }
 .x-btag { font: 600 9.5px/1 var(--sans); font-style: normal; text-transform: lowercase; letter-spacing: .02em; color: #6b6b6b; background: #F2F1EE; border-radius: 999px; padding: 3px 5px; align-self: center; }
 .x-list button.is-sel .x-btag { color: #fff; background: rgba(255,255,255,.16); }
 #ppMarketList .x-arow small { white-space: nowrap; }
+
+/* exit plan alert: one at a time, above whatever is on screen */
+.x-alert { width: 100%; max-width: 560px; margin: 16px auto 0; box-sizing: border-box; background: #DDF3E4; color: #123d20; border-radius: 18px; padding: 16px; }
+.x-alert.is-down { background: #F7C6BC; color: #5a1710; }
+.x-alert.is-quiet { background: #fff; color: #151515; }
+.x-alert p { margin: 0 0 12px; font: 400 15px/1.45 var(--sans); }

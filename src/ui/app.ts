@@ -37,9 +37,11 @@ import { createShell, type FindMarket } from "../start/shell.ts";
 import { createDeribitFeed } from "../venues/options/deribit.ts";
 import { createDeltaFeed } from "../venues/options/delta.ts";
 import { feedMarket, type FeedMarket } from "../venues/options/market.ts";
+import { PLAN_KEY, addPlan, held, reached, readPlans, samePlan, type Plan } from "../lib/plan.ts";
+import { compare, type Side } from "../venues/options/compare.ts";
 import { profitAt } from "../lib/payoff.ts";
 import { yearsUntil } from "../lib/pricing.ts";
-import { chartSvg, ringHtml, specOf, depositSheetHtml, historyHtml, oneTapHtml, planHtml, portfolioHtml, resultHtml, reviewHtml, withdrawSheetHtml } from "./views.ts";
+import { alertHtml, chartSvg, ringHtml, specOf, depositSheetHtml, historyHtml, oneTapHtml, planHtml, portfolioHtml, resultHtml, reviewHtml, withdrawSheetHtml } from "./views.ts";
 
 type View = "start" | "review" | "done" | "portfolio" | "history" | "perps";
 type WalletSt = "none" | "busy" | "on" | "reconnect" | "err" | "nosub" | "noaccount";
@@ -102,7 +104,7 @@ export function startApp(opts: AppOptions = {}) {
   const settings = { maxCost: parseMaxCost(storage?.getItem(MAX_COST_STORAGE_KEY)), leverageCap: parseLeverageCap(storage?.getItem(LEVERAGE_STORAGE_KEY), LEVERAGE_UI_MAX, LEVERAGE_DEFAULT_CAP) };
   /** Orders are signed by the one-tap key while it is valid, otherwise by the wallet. */
   const orderSigner = (): ActionSigner | null => (W.session && W.tap && sessionKeyUsable(W.session.expirySec, now()) ? W.tap : W.signer);
-  const R = { agreed: false, typed: "", busy: false, pre: null as PreTrade | null, preKey: "", step: "" };
+  const R = { agreed: false, typed: "", busy: false, pre: null as PreTrade | null, preKey: "", step: "", plan: { up: 0.5, down: 0.5 } };
 
   // ---------- market data ----------
   const expiries = (): ExpiryLabel[] => expiriesFor(inst[S.asset] ?? [], now());
@@ -269,8 +271,13 @@ export function startApp(opts: AppOptions = {}) {
       createUrl: NETWORKS[net].appUrl,
       oneTap: !!(W.session && sessionKeyUsable(W.session.expirySec, now())),
       maxCost: net === "mainnet" ? settings.maxCost : null,
+      plan: R.plan,
       wallet: W.owner || null,
     });
+    for (const k of ["up", "down"] as const) {
+      const el = $<HTMLSelectElement>(k === "up" ? "planUp" : "planDown");
+      el.onchange = () => (R.plan[k] = Number(el.value));
+    }
     rvAt = curTk()?.at ?? 0;
     const ag = $<HTMLInputElement>("agree");
     ag.checked = R.agreed;
@@ -428,6 +435,10 @@ export function startApp(opts: AppOptions = {}) {
       setConfirm();
       return;
     }
+    if (res.status === "filled") {
+      const { long, short, width } = q.legs, paid = res.netDebit + res.fees;
+      savePlans(addPlan(plans(), { net, sub: s.id, long: long.instrument.name, short: short.instrument.name, n: q.n, expiry: long.instrument.expiry * 1000, paid, exitFee: res.fees, most: q.n * width - paid, ...R.plan, at: now(), hit: null }));
+    }
     R.busy = false;
     R.step = "";
     R.agreed = false;
@@ -442,6 +453,78 @@ export function startApp(opts: AppOptions = {}) {
     $("again").onclick = () => showView("start");
     $("toPort").onclick = () => showView("portfolio");
   }
+
+  // ---------- exit plans ----------
+  // kept on this device, so a plan made elsewhere is unknown here
+  let planStore: string | null = null; // used when the browser keeps nothing
+  const plans = (): Plan[] => readPlans(storage?.getItem(PLAN_KEY) ?? planStore, now());
+  function savePlans(l: Plan[]) {
+    planStore = JSON.stringify(l);
+    try {
+      storage?.setItem(PLAN_KEY, planStore);
+    } catch {
+      /* private mode */
+    }
+    renderAlerts();
+    if (view === "portfolio") renderPortfolio();
+  }
+  const near = new Map<string, "up" | "down">(); // reached at the last check: one price spike is not enough
+  let planBusy = false;
+  async function checkPlans() {
+    if (planBusy || W.st !== "on") return;
+    planBusy = true;
+    const g = gen;
+    try {
+      for (const p of plans().filter((x) => x.net === net)) {
+        const s = W.subs.find((x) => x.id === p.sub);
+        if (!s) continue; // another wallet's trade
+        const save = (next: Plan | null) => savePlans(plans().flatMap((x) => (samePlan(x, p) ? (next ? [next] : []) : [x])));
+        if (!held(p, s.positions)) {
+          if (now() - p.at > 120_000) save(null); // closed
+          continue;
+        }
+        if (p.hit) continue;
+        const [l, sh] = (await Promise.all([p.long, p.short].map((n) => client.call("public/get_ticker", { instrument_name: n })))).map(parseTicker);
+        if (g !== gen) return;
+        if (!l || !sh || !((l.bid || l.mark) > 0)) continue;
+        // what selling now would bring, fees included, not the exchange's in-between price
+        const pnl = p.n * ((l.bid || l.mark) - (sh.ask || sh.mark)) - p.exitFee - p.paid;
+        const side = reached(p, pnl), key = `${p.sub}|${p.long}|${p.short}`;
+        if (side && near.get(key) === side) save({ ...p, hit: { side, pnl, seen: false } });
+        if (side) near.set(key, side);
+        else near.delete(key);
+      }
+    } catch {
+      /* the next check tries again */
+    } finally {
+      planBusy = false;
+      renderAlerts();
+    }
+  }
+  function renderAlerts() {
+    const all = plans(), hits = all.filter((p) => p.hit && !p.hit.seen && p.net === net && W.st === "on" && W.subs.some((s) => s.id === p.sub));
+    const box = $("alerts"), html = alertHtml(hits, W.st === "none" || W.st === "reconnect" ? all.filter((p) => !p.hit?.seen).length : 0);
+    if (box.dataset.html === html) return;
+    box.dataset.html = html;
+    box.innerHTML = html;
+  }
+  $("alerts").onclick = (e) => {
+    const what = (e.target as HTMLElement).closest<HTMLElement>("[data-alert]")?.dataset.alert;
+    if (!what) return;
+    e.stopPropagation();
+    if (what === "connect") {
+      const p = plans()[0];
+      if (p && p.net !== net) setNet(p.net as NetworkId);
+      return void openWallet();
+    }
+    const first = [...plans()].filter((p) => p.hit && !p.hit.seen).sort((a, b) => Number(a.hit!.side === "up") - Number(b.hit!.side === "up"))[0];
+    if (first) savePlans(plans().map((p) => (samePlan(p, first) ? { ...p, hit: { ...p.hit!, seen: true } } : p)));
+    if (what === "see" && first) {
+      W.sel = first.sub;
+      renderBal();
+      showView("portfolio");
+    }
+  };
 
   // ---------- portfolio ----------
   const port = $("portfolio");
@@ -480,7 +563,7 @@ export function startApp(opts: AppOptions = {}) {
       if (el.value === el.defaultValue && !focused) return [];
       return [{ id, value: el.value, focused, sel: [el.selectionStart, el.selectionEnd] as const }];
     });
-    port.innerHTML = portfolioHtml(optionView, NETWORKS[net].name, W.st === "on", { mainnet: net === "mainnet", maxCost: settings.maxCost, leverageCap: settings.leverageCap, leverageMax: LEVERAGE_UI_MAX, hasPositions: !!s?.positions.length });
+    port.innerHTML = portfolioHtml(optionView, NETWORKS[net].name, W.st === "on", { mainnet: net === "mainnet", maxCost: settings.maxCost, leverageCap: settings.leverageCap, leverageMax: LEVERAGE_UI_MAX, hasPositions: !!s?.positions.length, plans: plans().filter((p) => p.net === net && p.sub === s?.id) });
     if (s && W.st === "on") port.querySelector(".x-card")!.insertAdjacentHTML("afterend", perpPositionsHtml({ sub: s, triggers: portTrigSub === s.id ? portTriggers : [], tickers: perps.data().tk }));
     const st = (t: string) => {
       portMsg = t; // survives the re-render that follows every refresh
@@ -749,6 +832,7 @@ export function startApp(opts: AppOptions = {}) {
   // ---------- wallet ----------
   const isMain = () => net === "mainnet";
   function renderBal() {
+    renderAlerts();
     const s = sub();
     // just looking at real prices from the start screen puts no money at stake
     const looking = view === "start" && lookedAtReal && W.st === "none";
@@ -1221,6 +1305,7 @@ export function startApp(opts: AppOptions = {}) {
         }
       }
       renderBal();
+      void checkPlans();
       if (view === "review" && !R.busy) renderReview();
       if (view === "portfolio") renderPortfolio();
       perps.walletChanged();
@@ -1422,13 +1507,37 @@ export function startApp(opts: AppOptions = {}) {
       return { quote: q.quote, fail: null, bookLimited: q.bookLimited, profitAt: (x) => profitAt(spec, x) };
     },
   };
-  // Deribit and Delta India are prices only. Nothing connects to them until they are picked.
+  // Deribit and Delta India are prices only. Nothing connects to them until they are picked,
+  // or there is a trade on real prices to compare.
   const redraw = () => {
     if (view === "start") shell.render();
   };
   const DERIVE = { id: "derive", name: "Derive" };
-  const feeds = [createDeribitFeed(now, redraw), createDeltaFeed(now, redraw)].map((f) => ({ id: f.id as string, name: f.name, market: feedMarket(f, now) }));
+  const feeds = [createDeribitFeed(now, redraw), createDeltaFeed(now, redraw)].map((f) => ({ f, id: f.id as string, name: f.name, market: feedMarket(f, now) }));
   let feed: (typeof feeds)[number] | null = null;
+  /** Every exchange's prices for one coin and date. Asking is what makes the other feeds connect. */
+  function sides(i: Instrument): Side[] {
+    const a = ASSETS.find((x) => x === i.currency), key = i.expiryKey, fresh = (at: number) => now() - at <= QUOTE_MAX_AGE_MS;
+    if (a && net === "mainnet" && feed) {
+      if (inst[a]?.some((x) => x.expiryKey === key)) fetchTk(a, key);
+    }
+    const e = a && TK[tkKey(a, key)];
+    const derive: Side = {
+      ...DERIVE,
+      data: net === "mainnet" && a && inst[a] && e && fresh(e.at) && !e.failed ? { ins: inst[a], tk: e.tk } : null,
+      why: net !== "mainnet" ? "Showing practice prices" : instLoaded[a!] && !inst[a!]?.some((x) => x.expiryKey === key) ? "Doesn’t sell this exact trade" : undefined,
+      endFee: () => 0,
+    };
+    return [
+      derive,
+      ...feeds.map(({ f }): Side => {
+        f.watch(i.currency, key);
+        const ins = f.instruments(i.currency), b = f.prices(i.currency, key);
+        const sold = ins?.some((x) => x.expiryKey === key);
+        return { id: f.id, name: f.name, endFee: f.endFee, data: ins && b && fresh(b.at) ? { ins, tk: b.tk } : null, why: f.link() === "down" ? "Can’t be reached right now" : ins && !sold ? "Doesn’t sell this exact trade" : undefined };
+      }),
+    ];
+  }
   const prices = () => feed?.market ?? derivePrices;
   const market: FindMarket = {
     exchanges: () => [DERIVE, ...feeds.map(({ id, name }) => ({ id, name }))],
@@ -1455,7 +1564,10 @@ export function startApp(opts: AppOptions = {}) {
     targets: (dir, key) => prices().targets(dir, key),
     picks: (dir, key) => prices().picks(dir, key),
     want: (w) => prices().want(w),
-    answer: () => prices().answer(),
+    answer: () => {
+      const a = prices().answer();
+      return a.quote && market.real() ? { ...a, compare: compare(a.quote, market.exchange().id, sides(a.quote.legs.long.instrument), now()) } : a;
+    },
     review: () => {
       if (!feed && net === "testnet" && quote().quote) showView("review");
     },

@@ -29,12 +29,19 @@ The looks talk to an exchange only through the `FindMarket` interface in `src/st
 
 ### Other exchanges, prices only
 
-"Find me a trade" can also price the same idea on **Deribit** and **Delta Exchange India** (`src/venues/options/`). Neither can sign in or place an order, and nothing connects to them until they are picked.
+"Find me a trade" can also price the same idea on **Deribit** and **Delta Exchange India** (`src/venues/options/`). Neither can sign in or place an order, and nothing connects to them until they are picked or there is a trade on real prices to compare.
 
 - **Deribit:** public WebSocket, USDC-settled options only. The coin-settled ones pay in the coin, so their dollar loss has no fixed limit. Deribit's own [restricted list](https://support.deribit.com/hc/en-us/articles/25944487427741-Restricted-Jurisdictions) does not name India (checked 2027-01-01). Its terms allow market data for personal use only.
 - **Delta Exchange India:** public REST API, which allows calls from web pages. ETH and BTC. Trading fees come from its API, plus 18% GST. The fee at expiry uses the same rate and ceiling, per its [help page](https://www.delta.exchange/support/solutions/articles/80001177872-what-is-the-settlement-fee-).
 - Both take a fee from options that pay out at the end. It is included in "most you can make" and the break-even.
 - `scripts/record-option-feeds.ts` records the fixture used by the tests.
+
+### Advice, comparison and exit plans
+
+- **No good trade here** (`src/lib/costs.ts`): costs to get in are the fees plus what is paid above the exchange's own mark price. The result also shows what closing straight away would lose, with both gaps and both lots of fees. Above 10% of the money at risk, the screen says so first, and offers a later date or "Show it anyway".
+- **Cheapest exchange** (`src/venues/options/compare.ts`): on real prices, the same coin, direction, date and both strikes, at the largest size every exchange can sell, ranked by total cost with every fee in. Delta India's contracts end 4 hours later that day, and the screen says so. Orders only go to Derive.
+- **Exit plan** (`src/lib/plan.ts`): before the order, pick where to take the win and where to cut the loss. Both are on by default, at half. The app checks every 30 seconds with what selling would really bring (bid, ask and fees), needs two checks in a row, and alerts once per trade. It works only while the app is open with the wallet connected, and it never sells. Plans are kept in the browser.
+- **Looks**: new visitors get Questions. "Change the look" has the other three.
 
 ## How the answers become a trade
 

@@ -14,6 +14,8 @@ export interface WalletOpts {
   wallet?: boolean;
   /** "metamask-mobile": lowercase accounts, Sepolia unknown until added (4902 nested in -32603), hex-only personal_sign, strict typed data */
   flavour?: "desktop" | "metamask-mobile";
+  look?: string | null; // null: a new visitor with no saved look
+  feeds?: boolean; // the test serves Deribit and Delta itself
   usdc?: number; // wallet USDC balance (6 decimals)
 }
 
@@ -23,6 +25,12 @@ export async function openApp(page: Page, scenario = "default", opts: WalletOpts
   await page.route(/fonts\.(googleapis|gstatic)\.com/, (r) => r.abort());
   await page.clock.install({ time: RECORDED_AT + 60_000 });
   const w = opts.wallet !== false ? await injectWallet(page, sid, opts) : null;
+  // the sentence look unless a test picks another; no test reaches a real exchange
+  if (opts.look !== null) await page.addInitScript((l) => localStorage.getItem("peo.look") ?? localStorage.setItem("peo.look", l), opts.look ?? "sentence");
+  if (!opts.feeds) {
+    await page.routeWebSocket("wss://www.deribit.com/ws/api/v2", (s) => s.close());
+    await page.route("https://api.india.delta.exchange/**", (r) => r.abort());
+  }
   const ws = `${MOCK}?scenario=${scenario}&sid=${sid}`;
   const hl = `${VENUES}/hl/{net}/${sid}`;
   // Circle's fee API (CORS open in real life): the recorded answer of 2026-10-08

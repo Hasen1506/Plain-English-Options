@@ -62,6 +62,41 @@ test.describe("trading against the mock exchange", () => {
     await expect(page.locator("#portfolio")).toContainText("No open positions.", { timeout: 10_000 });
   });
 
+  test("the exit plan alerts once when it is reached, stays quiet before that, and never repeats @mobile", async ({ page }) => {
+    await openApp(page);
+    await connectWallet(page);
+    await toReview(page, "$100");
+    await expect(page.locator("#planUp")).toHaveValue("0.5");
+    await expect(page.locator("#planDown")).toHaveValue("0.5"); // the loss side is on by default too
+    await page.locator("#planUp").selectOption("0.75");
+    await page.locator("#agree").check();
+    await page.locator("#confirm").click();
+    await expect(page.locator("#done h2")).toHaveText("Position opened", { timeout: 15_000 });
+    await page.locator("#toPort").click();
+    await expect(page.locator("[data-plan]")).toContainText(/take the win at \+\$.*cut the loss at −\$/);
+    await page.clock.runFor(65_000);
+    await expect(page.locator("#alerts")).toBeEmpty(); // nothing reached, nothing said
+    // move the loss line up to where the price already is
+    const plan = await page.evaluate(() => {
+      const l = JSON.parse(localStorage.getItem("peo.plans")!);
+      l[0].down = 0.01;
+      localStorage.setItem("peo.plans", JSON.stringify(l));
+      return l[0];
+    });
+    expect(plan.up).toBe(0.75);
+    await page.clock.runFor(31_000);
+    await expect(page.locator("#alerts")).toBeEmpty(); // one look is not enough
+    await page.clock.runFor(31_000);
+    await expect(page.locator("#alerts [role=alert]")).toContainText("you said you would cut the loss here");
+    if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/alert.png` });
+    await page.locator("[data-alert=ok]").click();
+    await expect(page.locator("#alerts")).toBeEmpty();
+    await page.clock.runFor(95_000);
+    await expect(page.locator("#alerts")).toBeEmpty();
+    // reopened without a wallet, nothing needs checking: that plan is done
+    await expect(page.locator("[data-plan]")).toContainText("Your plan was reached");
+  });
+
   test("insufficient balance keeps Confirm disabled", async ({ page }) => {
     await openApp(page, "poor");
     await connectWallet(page);

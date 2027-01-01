@@ -6,7 +6,10 @@ import feeds from "../fixtures/option-feeds.json" with { type: "json" };
 const shot = async (page: Page, name: string) => {
   if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/${name}.png`, fullPage: true });
 };
-const look = (page: Page, name: string) => page.locator(".s-looks button", { hasText: name }).click();
+const look = async (page: Page, name: string) => {
+  await page.locator("[data-do=looks]").click();
+  await page.locator(".s-looks button", { hasText: name }).click();
+};
 const opt = (page: Page, text: string | RegExp) => page.locator("#start .s-opt", { hasText: text });
 const noSideways = (page: Page) => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth).then((ok) => expect(ok).toBe(true));
 
@@ -17,6 +20,7 @@ test("find a trade: real prices are look-only, practice goes through to a filled
   await expect(page.locator("#findStatus")).toContainText("real prices", { timeout: 15_000 });
   await answerFind(page);
   await expect(page.locator(".s-result h2")).toHaveText(/^Pay \$[\d,.]+\. Get up to \$[\d,.]+ back\.$/);
+  await expect(page.locator(".s-result")).toContainText("If you closed right away, you would lose about$");
   await shot(page, "A-find");
   await noSideways(page);
   // no way to an order from real prices
@@ -77,7 +81,13 @@ test("a limit below the smallest trade says so and offers the smallest", async (
   await expect(page.locator(".s-note")).toContainText("The smallest trade like this can cost");
   await expect(page.locator(".s-place")).toHaveCount(0);
   await page.locator(".s-note + .s-go").click();
+  // two days to go: the costs are too big a share, and the app says so before showing it
+  await expect(page.locator(".s-stop")).toHaveText("No good trade here");
+  await expect(page.locator(".s-place")).toHaveCount(0);
+  await shot(page, "no-good");
+  await page.locator("[data-do=anyway]").click();
   await expect(page.locator(".s-result h2")).toContainText("Pay $");
+  await expect(page.locator(".s-result")).toContainText("Costs take more than 10%");
 });
 
 test("leaving real prices for another screen goes back to the practice network", async ({ page }) => {
@@ -98,6 +108,7 @@ test("public page: check a typed trade in all four looks, with no connection to 
   await page.route(/fonts\.(googleapis|gstatic)\.com/, (r) => r.abort());
   await page.goto("/check.html");
   await expect(page.getByText("Find me a trade")).toHaveCount(0);
+  await look(page, "Sentence");
   await opt(page, "Nifty 50").click();
   await page.locator("#in-now").pressSequentially("25,080");
   await page.locator(".s-go").click();
@@ -147,18 +158,23 @@ test("Deribit and Delta India show prices only, and practice goes back to Derive
     const eth = u.searchParams.get("underlying_asset_symbols") === "ETH";
     return r.fulfill({ json: { result: !eth ? [] : u.pathname === "/v2/products" ? feeds.delta.products : feeds.delta.tickers }, headers: { "access-control-allow-origin": "*" } });
   });
-  await openApp(page);
+  await openApp(page, "default", { feeds: true });
   await page.clock.setFixedTime(feeds.recordedAt); // the Derive recording is older; only its practice label is checked here
   await page.locator("#start [data-v=find]").click();
   await look(page, "Ladder");
   for (const [id, name] of [["deribit", "Deribit"], ["delta", "Delta India"]] as const) {
     await page.locator(`[data-do=exch][data-v=${id}]`).click();
     await expect(page.locator("#findStatus")).toContainText(`${name} real prices`);
-    await page.locator(".s-rung[data-v^='aim:up']").first().click();
+    await page.locator(".s-rung[data-v='aim:up:1750']").click(); // both sell this one
     await expect(page.locator(".s-result h2")).toContainText("Pay $");
     await expect(page.locator(".s-result")).toContainText(`${name}’s fees, included`);
     await expect(page.locator("[data-do=review]")).toHaveCount(0);
     await noSideways(page);
+    // the same trade on the other exchange, ranked by total cost
+    await expect(page.locator("#compare dl > div")).toHaveCount(3);
+    await expect(page.locator("#compare .is-best")).toHaveCount(1);
+    await expect(page.locator("#compare")).toContainText("This app can only order on Derive.");
+    await shot(page, `compare-${id}`);
   }
   await page.locator(".s-place").click();
   await expect(page.locator("[data-do=exch][data-v=derive]")).toHaveAttribute("aria-pressed", "true");
@@ -189,4 +205,17 @@ test("without the code, the app shows no prices and connects to nothing @mobile"
   await page.reload();
   await expect(page.locator("#start [data-v=find]")).toBeVisible();
   await expect(page.locator("#lock")).toHaveCount(0);
+});
+
+test("a new visitor gets one look, and the others are one tap away @mobile", async ({ page }) => {
+  await openApp(page, "default", { look: null });
+  await expect(page.locator("#start")).toHaveAttribute("data-look", "questions");
+  await expect(page.locator(".s-looks")).toHaveCount(0);
+  await shot(page, "default-look");
+  await page.locator("[data-do=looks]").click();
+  await expect(page.locator(".s-looks button")).toHaveCount(4);
+  await page.locator(".s-looks button", { hasText: "Ladder" }).click();
+  await expect(page.locator("#start")).toHaveAttribute("data-look", "ladder");
+  await page.reload();
+  await expect(page.locator("#start")).toHaveAttribute("data-look", "ladder");
 });
