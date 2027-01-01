@@ -69,6 +69,11 @@ export function readTip(raw: string): Tip {
   const m = t.match(/(\d+(?:\.\d+)?)\s*(ce|pe|calls?|puts?)\b/);
   if (!m) return no("I could not find a strike with CE or PE in that. Fill in the numbers yourself.");
   if (/\b(sell|short|write)\b/.test(t.slice(0, m.index))) return no("This only covers buying options. Selling them can lose far more than you put in.");
+  // the name right before the strike, past dates and small words: a share's tip must never be read as an index
+  const before = t.slice(0, m.index).replace(/nifty\s*bank/g, "banknifty").replace(/bank\s+nifty/g, "banknifty").replace(/[^a-z]+/g, " ").split(" ");
+  const names = before.filter((w) => w && !/^(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*$|^(st|nd|rd|th|buy|long|above|at|the|of|for|in|on|strike|spot|weekly|monthly|expiry|exp|index|options?|lots?|call|today|now|tomorrow)$/.test(w));
+  const name = names.at(-1) ?? (/nifty/.test(t) ? (/bank\s*nifty|nifty\s*bank/.test(t) ? "banknifty" : "nifty") : "");
+  if (!/^(bank)?nifty$/.test(name)) return no("This only covers Nifty 50 and Bank Nifty options, and I could not see either name right before the strike. Nothing was filled in.");
   const rest = t
     .slice(m.index! + m[0].length)
     .replace(/\b(sl|stop(?:\s*loss)?|tgts?|targets?)\b.*$/, " ")
@@ -78,7 +83,7 @@ export function readTip(raw: string): Tip {
   const lots = t.match(/(\d+)\s*lots?\b/);
   return {
     ok: true,
-    index: /bank\s*nifty/.test(t) ? "bank" : "nifty",
+    index: name === "banknifty" ? "bank" : "nifty",
     call: m[2]!.startsWith("c"),
     strike: Number(m[1]),
     price: p ? Number(p[1]) : null,

@@ -49,7 +49,7 @@ export function feedMarket(feed: OptionFeed, now: () => number): FeedMarket {
       feed.watch(w.coin, w.expiryKey);
     },
     status() {
-      if (feed.link() !== "open") return { ok: false, text: feed.link() === "connecting" ? `Connecting to ${feed.name}…` : `Can’t reach ${feed.name}. Trying again…` };
+      if (feed.link() !== "open") return { ok: false, down: feed.link() !== "connecting", text: feed.link() === "connecting" ? `Connecting to ${feed.name}…` : `Can’t reach ${feed.name}. Trying again…` };
       const all = feed.instruments(w.coin);
       if (all && !expiries().length) return { ok: false, text: `${feed.name} has no ${w.coin} options on sale right now` };
       if (w.expiryKey === null) return { ok: !!all, text: all ? `${feed.name} is connected` : "Getting the dates on sale…" };

@@ -171,7 +171,7 @@ const eq = (a: number, b: number) => Math.abs(a - b) < 1e-9;
 export async function placeSpread(ctx: Ctx, q: SpreadQuote, onStep?: (s: string) => void): Promise<SpreadResult> {
   const L = q.legs.long, S = q.legs.short;
   const idx = L.ticker.index || S.ticker.index;
-  onStep?.(ctx.signer.silent ? "Signing with your one-tap key" : "Sign the orders in your wallet (3 signatures)");
+  onStep?.(ctx.signer.silent ? "Sending your order" : "Say yes in your wallet, three times");
   const longOrder = await signOrder(
     { inst: L.instrument, direction: "buy", amount: q.amount, limitPrice: q.longLimit, maxFee: maxFeePerUnit(L.instrument, idx, Number(q.longLimit), q.n), tif: "fok" },
     ctx,
@@ -186,7 +186,7 @@ export async function placeSpread(ctx: Ctx, q: SpreadQuote, onStep?: (s: string)
     ctx,
   );
 
-  onStep?.("Buying " + L.instrument.name);
+  onStep?.("Buying the first half");
   const long = await sendOrder(ctx.rpc, longOrder);
   if (long.filled <= 0) {
     return { status: "not-filled", long, short: null, unwind: null, fees: long.fee, netDebit: 0, message: long.error ?? "The first leg did not fill, so nothing was bought." };
@@ -197,14 +197,14 @@ export async function placeSpread(ctx: Ctx, q: SpreadQuote, onStep?: (s: string)
     return finish(long, null, unwind, long.filled);
   }
 
-  onStep?.("Selling " + S.instrument.name);
+  onStep?.("Doing the second half");
   const short = await sendOrder(ctx.rpc, shortOrder);
   if (eq(short.filled, q.n)) {
     const netDebit = long.avgPrice * long.filled - short.avgPrice * short.filled;
     return { status: "filled", long, short, unwind: null, fees: long.fee + short.fee, netDebit, message: "Both legs filled." };
   }
   const residual = long.filled - short.filled;
-  onStep?.("Second leg failed. Unwinding the first leg");
+  onStep?.("The second half failed. Selling the first half back");
   const unwind = eq(residual, q.n) ? await sendOrder(ctx.rpc, unwindOrder) : await unwindLong(ctx, L.instrument, L.ticker, residual, idx);
   return finish(long, short, unwind, residual);
 }

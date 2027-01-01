@@ -6,7 +6,7 @@ Say what you think a coin will do, by tapping, and get a defined-risk options sp
 
 The app turns that into a listed debit spread, prices it from the live Derive v3 order book and shows what you can lose and make. You can place it on Derive's practice network with your own wallet.
 
-The **Perps** tab does the same for perpetual futures:
+The **Futures** tab ("Perps" below) does the same for perpetual futures. It is off until "Show futures (advanced)" is switched on under "Change the look", and always shown to anyone signed in with an open futures position or order on Derive:
 
 > I think **ETH** goes **UP**, risking **$100** at **5×**
 
@@ -43,6 +43,18 @@ The looks talk to an exchange only through the `FindMarket` interface in `src/st
 - **Chances** (`oddsFor` in `src/lib/market.ts`): the chance of any profit and of the full win, as the option prices imply them. Only in find mode and on the order screen, never on `check.html`.
 - **Exit plan** (`src/lib/plan.ts`): before the order, pick where to take the win and where to cut the loss. Both are on by default, at half. The app checks every 30 seconds with what selling would really bring (bid, ask and fees), needs two checks in a row, and alerts once per trade. It works only while the app is open with the wallet connected, and it never sells. Plans are kept in the browser.
 - **Looks**: new visitors get Questions. "Change the look" has the other three.
+
+### First-time users
+
+Most users are expected to know nothing about options, so:
+
+- **Back and refresh** (`src/start/nav.ts`): every answer is one step in the browser's history, with the answers stored in that step. Back closes an open sheet first. After an order, Back does not lead to its order screen again. Changing network signs the wallet out, so Back never does that to a connected wallet.
+- **The bad side is as loud as the good one:** the chance of losing money stands under the headline in the same size, on the answer and on the order screen. Trading words, contract names and order ids are only under "More details".
+- **After a sale** the app says what came back and what the trade won or lost (`soldText` in `src/ui/views.ts`), with the exact price paid if this device placed the trade, otherwise from Derive's average prices without the entry fees.
+- **One-tap trading** is offered after the first trade, not at sign-in.
+- **Times** are in the device's own time zone.
+- **Tips** (`readTip`): the name right before the strike must be Nifty or Bank Nifty; anything else is refused, never guessed.
+- `tests/e2e/newcomer.spec.ts` covers these, including text at twice the size on a 360px screen.
 
 ## How the answers become a trade
 

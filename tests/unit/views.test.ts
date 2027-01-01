@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { axisHtml, chartSvg, connectEmptyHtml, describeOption, historyHtml, pairSpreads, portfolioHtml, reviewHtml, ringHtml } from "../../src/ui/views.ts";
+import { axisHtml, chartSvg, connectEmptyHtml, describeOption, historyHtml, pairSpreads, portfolioHtml, resultHtml, reviewHtml, ringHtml, soldText } from "../../src/ui/views.ts";
 import { quoteSpread } from "../../src/lib/spread.ts";
 import { mkInst, mkTicker } from "./gen.ts";
+import type { OrderOutcome, SpreadResult } from "../../src/net/trader.ts";
 import type { Position } from "../../src/lib/ticker.ts";
 
 const pos = (instrument: string, amount: number): Position => ({ instrument, amount, averagePrice: 1, markPrice: 1, unrealizedPnl: 0, totalFees: 0, instrumentType: "option", liquidationPrice: null, cumulativeFunding: 0, pendingFunding: 0, leverage: null, realizedPnl: 0 });
@@ -25,7 +26,7 @@ describe("views", () => {
     const m = { q: r.quote, asset: "ETH", target: 3000, dateLong: "Nov 27, 2026", probability: 0.2, netName: "Testnet", mainnet: false, subs: [{ id: 87138, riskUniverse: 0, managerId: 0, value: 0, initialMargin: 0, ...M, positions: [], openOrders: [] }], selectedSub: null, assetRU: 1, connected: true, balance: null, plan: { up: 0.5, down: 0.5 }, preTrade: null, createUrl: "https://testnet.app.derive.xyz" };
     expect(reviewHtml(m)).toContain('id="noSubHint"');
     expect(reviewHtml({ ...m, subs: [{ ...m.subs[0]!, id: 87139, riskUniverse: 1 }] })).not.toContain('id="noSubHint"');
-    expect(reviewHtml({ ...m, mainnet: true })).toContain("Real money");
+    expect(reviewHtml({ ...m, mainnet: true })).toContain("This is real money");
   });
   it("names option legs in plain words, and leaves other names alone", () => {
     expect(describeOption("ETH-20261127-2500-C")).toEqual({ asset: "ETH", date: "Nov 27", strike: 2500, type: "C" });
@@ -38,15 +39,14 @@ describe("views", () => {
     const html = portfolioHtml(sub, "Testnet", true);
     expect(html.match(/class="x-pos"/g)).toHaveLength(1);
     expect(html.match(/data-leg/g)).toHaveLength(2);
-    expect(html).toContain("ETH call spread · $2,500 → $3,000");
+    expect(html).toContain("ETH goes up to $3,000");
     expect(html).toContain('data-close-spread="ETH-20261127-2500-C|ETH-20261127-3000-C"');
     const empty = portfolioHtml(null, "Testnet", false);
     expect(empty.match(/class="x-card/g)).toHaveLength(1);
     expect(empty).toContain("data-connect");
-    expect(empty).toBe(connectEmptyHtml("portfolio", "Testnet"));
+    expect(empty).toBe(connectEmptyHtml("portfolio"));
     const h = historyHtml({ connected: false, netName: "Mainnet", subId: null, spreads: [], closedSingles: [], trades: [], orders: [], loading: false, error: null });
     expect(h).toContain("historyEmpty");
-    expect(h).toContain("Derive mainnet");
   });
   it("review: wallet row, collapsible contracts, axis under the strikes, countdown ring", () => {
     const L = mkInst({ strike: 2500, type: "C" }), S = mkInst({ strike: 3000, type: "C" });
@@ -56,8 +56,8 @@ describe("views", () => {
     expect(reviewHtml(m)).toContain("Not connected");
     const on = reviewHtml({ ...m, connected: true, wallet: "0x95B0000000000000000000000000000000008Da8" });
     expect(on).toContain("0x95B0…8Da8");
-    expect(on).toMatch(/<details class="x-ctr" id="contracts"><summary>Contracts/);
-    expect(on.indexOf("Wallet")).toBeLessThan(on.indexOf("Settlement"));
+    expect(on).toMatch(/<details class="x-ctr" id="contracts"><summary>More details/);
+    expect(on.slice(0, on.indexOf('id="contracts"'))).not.toMatch(/margin|strike|spread|subaccount|unwind/i); // trading words only under "More details"
     const ch = chartSvg(r.quote);
     const ax = axisHtml(r.quote, ch.from, ch.to);
     expect(ax.match(/<span/g)).toHaveLength(4);
@@ -67,5 +67,20 @@ describe("views", () => {
     expect(ringHtml(10)).toContain('stroke-dashoffset="0.00"');
     expect(ringHtml(0)).toMatch(/stroke-dashoffset="69\.1/);
     expect(ringHtml(4)).toContain("<b>4</b>");
+  });
+
+  const order = (direction: "buy" | "sell", filled: number, avgPrice: number, fee = 1, error: string | null = null): OrderOutcome => ({ instrument: "ETH-20261127-2500-C", direction, amount: 2, orderId: "x", status: "filled", filled, avgPrice, fee, fills: [], error });
+  it("says what a sale brought back and what the trade won or lost", () => {
+    const both = [order("buy", 2, 10), order("sell", 2, 50)]; // −20 −1 and +100 −1
+    expect(soldText(both, [-2, 2], { sum: 90, fees: true })).toBe("Sold. You got back $78.00. You lost $12.00 on this trade, fees included.");
+    expect(soldText(both, [-2, 2], { sum: 60, fees: false })).toBe("Sold. You got back $78.00. You made $18.00 on this trade, not counting the fees you paid to buy it.");
+    expect(soldText([order("buy", 2, 10)], [-2, 2], { sum: 90, fees: true })).toContain("Only part of it was sold. You still own the rest");
+    expect(soldText([order("sell", 1, 50)], [2], { sum: 90, fees: true })).toContain("Only part of it was sold");
+    expect(soldText([order("buy", 0, 0, 0, "no liquidity")], [-2, 2], { sum: 90, fees: true })).toBe("Nothing was sold: no liquidity. You still own the trade. Try again in a moment.");
+  });
+  it("says what an undone trade cost, and never that a half trade is fine", () => {
+    const r: SpreadResult = { status: "unwound", long: order("buy", 2, 50), short: null, unwind: order("sell", 2, 44), fees: 2, netDebit: 12, message: "" };
+    expect(resultHtml(r, "Nov 27")).toContain("It cost you $14.00 to undo.");
+    expect(resultHtml({ ...r, status: "exposed" }, "Nov 27")).toContain("You still own one option");
   });
 });

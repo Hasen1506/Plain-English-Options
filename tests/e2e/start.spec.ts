@@ -25,6 +25,7 @@ test("find a trade: real prices are look-only, practice goes through to a filled
   await expect(page.locator(".s-result")).toContainText(/Chance of making the mostAbout \d+%/);
   await expect(page.locator(".s-result")).toContainText(/If ETH ends where it is nowYou lose \$/);
   await expect(page.locator(".s-result")).toContainText("loses value as the end gets closer");
+  await expect(page.locator(".s-risk")).toHaveText(/^\d+% chance you lose money\.$/);
   await shot(page, "A-find");
   await noSideways(page);
   // no way to an order from real prices
@@ -32,7 +33,7 @@ test("find a trade: real prices are look-only, practice goes through to a filled
   await page.locator(".s-place").click();
   await expect(page.locator("#findStatus")).toContainText("practice prices", { timeout: 15_000 });
   await page.locator("[data-do=review]").click();
-  await expect(page.locator("#review .x-rh")).toBeVisible();
+  await expect(page.locator("#review .x-rh").first()).toBeVisible();
   await connectWallet(page);
   const worst = await page.evaluate(() => (window as unknown as { __peo: { state(): { q: { quote: { worstLoss: number } }; net: string } } }).__peo.state());
   expect(worst.net).toBe("testnet");
@@ -51,7 +52,7 @@ test("every look finds the same trade @mobile", async ({ page }) => {
   await expect(page.locator("#findStatus")).toContainText("real prices", { timeout: 15_000 });
   await shot(page, "B-question");
   await answerFind(page);
-  const head = await page.locator(".s-h1--res").textContent();
+  const head = await page.locator("h1.s-h1--res").textContent();
   await shot(page, "B-find");
   await noSideways(page);
   await look(page, "Ladder");
@@ -60,12 +61,12 @@ test("every look finds the same trade @mobile", async ({ page }) => {
   await shot(page, "C-find");
   await noSideways(page);
   await look(page, "Receipt");
-  await expect(page.locator(".s-hl")).toHaveText(head!);
+  await expect(page.locator(".s-hl").first()).toHaveText(head!);
   await shot(page, "D-find");
   await noSideways(page);
   // + moves the limit up, and the trade with it
   await page.getByLabel("More: I can lose up to").click();
-  await expect(page.locator(".s-hl")).not.toHaveText(head!);
+  await expect(page.locator(".s-hl").first()).not.toHaveText(head!);
   // other coins come from the same live list; a coin with nothing on sale (SOL, in this recording) is not offered
   await look(page, "Sentence");
   await page.locator(".s-pill", { hasText: "ETH" }).click();
