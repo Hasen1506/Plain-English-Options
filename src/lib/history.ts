@@ -95,27 +95,48 @@ export interface LegSummary {
 
 const EPS = 1e-9;
 
-/** One row per round trip: once a contract is fully closed, the next trade in it starts a new row. */
+/**
+ * One row per buy (or sell) and what closed it. Two trades can share a contract, so a closing
+ * trade goes to the open row of exactly its size, then to the one its order already started
+ * closing, then to the oldest.
+ */
 export function summariseLegs(trades: TradeRow[]): LegSummary[] {
-  const m = new Map<string, LegSummary>(), out: LegSummary[] = [];
-  for (const t of [...trades].sort((a, b) => a.timestamp - b.timestamp || a.tradeId.localeCompare(b.tradeId))) {
-    let s = m.get(t.instrument);
-    if (!s || Math.abs(s.net) < EPS) {
-      s = { instrument: t.instrument, bought: 0, sold: 0, net: 0, cash: 0, fees: 0, pnl: 0, firstSide: t.direction, openedAt: t.timestamp, closedAt: t.timestamp };
-      m.set(t.instrument, s);
-      out.push(s);
-    }
-    if (t.direction === "buy") {
-      s.bought += t.amount;
-      s.cash -= t.price * t.amount;
-    } else {
-      s.sold += t.amount;
-      s.cash += t.price * t.amount;
-    }
-    s.fees += t.fee;
+  const open = new Map<string, LegSummary[]>(), out: LegSummary[] = [];
+  const lastOrder = new Map<LegSummary, string>();
+  const add = (s: LegSummary, t: TradeRow, n: number) => {
+    if (t.direction === "buy") s.bought += n;
+    else s.sold += n;
+    s.cash += (t.direction === "buy" ? -1 : 1) * t.price * n;
+    s.fees += (t.fee * n) / t.amount;
     s.net = s.bought - s.sold;
     s.pnl = s.cash - s.fees;
     s.closedAt = t.timestamp;
+    lastOrder.set(s, t.orderId);
+  };
+  for (const t of [...trades].sort((a, b) => a.timestamp - b.timestamp || a.tradeId.localeCompare(b.tradeId))) {
+    let left = t.amount;
+    while (left > EPS) {
+      const rows = (open.get(t.instrument) ?? []).filter((s) => Math.abs(s.net) >= EPS);
+      open.set(t.instrument, rows);
+      const sameOrder = (s: LegSummary) => t.orderId !== "" && lastOrder.get(s) === t.orderId;
+      const closes = rows.filter((s) => s.firstSide !== t.direction);
+      const s = closes.find((x) => Math.abs(Math.abs(x.net) - left) < EPS) ?? closes.find(sameOrder) ?? closes[0];
+      if (s) {
+        const n = Math.min(left, Math.abs(s.net));
+        add(s, t, n);
+        left -= n;
+        continue;
+      }
+      // opening: several fills of one order are one row
+      let row = rows.find(sameOrder);
+      if (!row) {
+        row = { instrument: t.instrument, bought: 0, sold: 0, net: 0, cash: 0, fees: 0, pnl: 0, firstSide: t.direction, openedAt: t.timestamp, closedAt: t.timestamp };
+        rows.push(row);
+        out.push(row);
+      }
+      add(row, t, left);
+      left = 0;
+    }
   }
   return out;
 }
@@ -148,7 +169,8 @@ const SETTLED = "settled:";
  * trades add up to the amount that was settled: otherwise the cost is unknown, and so is the result.
  */
 export function settledAsTrades(trades: TradeRow[], settlements: Settlement[]): { closing: TradeRow[]; unknown: string[] } {
-  const net = new Map(summariseLegs(trades).map((l) => [l.instrument, l.net]));
+  const net = new Map<string, number>();
+  for (const l of summariseLegs(trades)) net.set(l.instrument, (net.get(l.instrument) ?? 0) + l.net);
   const closing: TradeRow[] = [], unknown: string[] = [];
   for (const s of settlements) {
     if (Math.abs((net.get(s.instrument) ?? 0) - s.amount) > EPS) unknown.push(s.instrument);
@@ -181,7 +203,10 @@ export function closedSpreads(trades: TradeRow[]): { spreads: ClosedSpread[]; cl
   const ends = trades.filter((t) => t.tradeId.startsWith(SETTLED));
   const ended = (l: LegSummary) => ends.some((t) => t.instrument === l.instrument && t.timestamp === l.closedAt);
   for (const L of longs) {
-    const S = shorts.find((s) => !used.has(s) && family(s.instrument) === family(L.instrument) && Math.abs(s.sold - L.bought) < EPS);
+    // both halves of one trade are placed seconds apart
+    const S = shorts
+      .filter((s) => !used.has(s) && family(s.instrument) === family(L.instrument) && Math.abs(s.sold - L.bought) < EPS)
+      .sort((a, b) => Math.abs(a.openedAt - L.openedAt) - Math.abs(b.openedAt - L.openedAt))[0];
     if (!S) continue;
     used.add(S);
     used.add(L);

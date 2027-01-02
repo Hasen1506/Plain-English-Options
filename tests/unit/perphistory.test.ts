@@ -5,7 +5,7 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { applyFill, imRequirement, mmRequirement, parsePerpInstruments, type CostBasis } from "../../src/lib/perp.ts";
-import { fundingByInstrument, parseFunding, perpHistoryRows, perpLedger } from "../../src/lib/perpHistory.ts";
+import { fundingByInstrument, parseFunding, parseLiquidations, perpHistoryRows, perpLedger } from "../../src/lib/perpHistory.ts";
 import { parseTrades } from "../../src/lib/history.ts";
 import { parseSubaccount } from "../../src/lib/ticker.ts";
 
@@ -76,5 +76,14 @@ describe("margin requirements vs Derive", () => {
     const ticker = Number(pub.frames.find((f) => f.method === "public/get_ticker" && f.params.instrument_name === "ETH-PERP")!.result.I);
     expect(drop / mmRequirement(eth, n, 1)).toBeGreaterThan(ticker * 0.9); // implied price within 10% of the recorded index
     expect(drop / mmRequirement(eth, n, 1)).toBeLessThan(ticker * 1.1);
+  });
+});
+
+describe("liquidation fee", () => {
+  it("reads Derive's record of the practice liquidation of 1 January 2027, which no trade includes", () => {
+    const auction = { auction_id: "92034-1798838314", auction_type: "solvent", bids: [], end_timestamp: 1798878075000, fee: "2.656064815301", risk_universe_id: 1, start_timestamp: 1798838314000, subaccount_id: 92034 };
+    expect(parseLiquidations({ auctions: [auction, { ...auction, subaccount_id: 1 }] }, 92034)).toEqual({ fees: 2.656064815301, sold: false });
+    expect(parseLiquidations({ auctions: [] }, 92034)).toEqual({ fees: 0, sold: false });
+    expect(parseLiquidations(null, 92034)).toEqual({ fees: 0, sold: false });
   });
 });

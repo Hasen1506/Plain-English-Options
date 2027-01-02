@@ -262,6 +262,10 @@ const limits = (a: Position, b: Position, da: ReturnType<typeof describeOption>,
   return paid > 0 && most > 0 ? `<p class="x-step">With the fees you paid, this can lose at most ${h(usd2(paid))} and make at most ${h(usd2(most))}.</p>` : "";
 };
 
+/** The card's big number uses the exchange's in-between price; the plan and a sale do not. */
+const saleLine = (v: number | undefined): string =>
+  v === undefined ? "" : `<p class="x-step" data-sale>If you sell it now, you would be ${v < 0 ? "down" : "up"} about <b>${h(usd2(Math.abs(v)))}</b>, after fees and the gap between buying and selling prices.</p>`;
+
 /** What the user planned, on the position's own card. */
 const planLine = (p: Plan | undefined): string =>
   !p
@@ -284,7 +288,7 @@ export function alertHtml(hits: Plan[], unchecked: number): string {
     : "";
 }
 
-export function portfolioHtml(sub: SubaccountInfo | null, netName: string, connected: boolean, o: { mainnet?: boolean; maxCost?: number | null; leverageCap?: number; leverageMax?: number; hasPositions?: boolean; plans?: Plan[]; advanced?: boolean } = {}): string {
+export function portfolioHtml(sub: SubaccountInfo | null, netName: string, connected: boolean, o: { mainnet?: boolean; maxCost?: number | null; leverageCap?: number; leverageMax?: number; hasPositions?: boolean; plans?: Plan[]; saleNow?: (p: Plan) => number | undefined; advanced?: boolean } = {}): string {
   if (!connected) return connectEmptyHtml("portfolio");
   if (!sub) return `<div class="x-card"><h2>Your trades</h2><p class="x-empty">Nothing here yet.</p></div>`;
   const { pairs, singles } = pairSpreads(sub.positions, o.plans);
@@ -295,7 +299,8 @@ export function portfolioHtml(sub: SubaccountInfo | null, netName: string, conne
     const da = describeOption(a.instrument), db = describeOption(b.instrument);
     const name = da && db ? `${h(da.asset)} ${da.strike < db.strike ? "goes up" : "goes down"} to ${h(price(db.strike))}` : "Your trade";
     const pl = a.unrealizedPnl + b.unrealizedPnl;
-    return `<article class="x-pos"><header><span><b>${name}</b><small>${da ? "Ends " + h(endsAt(a.instrument)) : ""}</small></span>${pnlB(pl)}</header>${limits(a, b, da, db)}${planLine(o.plans?.find((p) => p.long === a.instrument && p.short === b.instrument))}<div class="x-pos__acts"><button type="button" class="x-edit x-small" data-close-spread="${h(a.instrument)}|${h(b.instrument)}" data-n="${a.amount}">Sell it now</button></div><details class="x-ctr" data-keep="${h(a.instrument)}|${h(b.instrument)}"><summary>More details<i aria-hidden="true"></i></summary>${leg(a)}${leg(b)}</details></article>`;
+    const plan = o.plans?.find((p) => p.long === a.instrument && p.short === b.instrument);
+    return `<article class="x-pos"><header><span><b>${name}</b><small>${da ? "Ends " + h(endsAt(a.instrument)) : ""}</small></span>${pnlB(pl)}</header>${limits(a, b, da, db)}${saleLine(plan && o.saleNow?.(plan))}${planLine(plan)}<div class="x-pos__acts"><button type="button" class="x-edit x-small" data-close-spread="${h(a.instrument)}|${h(b.instrument)}" data-n="${a.amount}">Sell it now</button></div><details class="x-ctr" data-keep="${h(a.instrument)}|${h(b.instrument)}"><summary>More details<i aria-hidden="true"></i></summary>${leg(a)}${leg(b)}</details></article>`;
   };
   const singleCard = (p: Position) => {
     const d = describeOption(p.instrument);

@@ -13,7 +13,7 @@ import { parseLeverageCap, parseMaxCost } from "../lib/guards.ts";
 import { cancelEverything, closeAll, type KillLeg } from "../net/perpTrader.ts";
 import { isPerpName } from "../lib/perp.ts";
 import type { VenueTrigger } from "../venues/types.ts";
-import { parseFunding, perpHistoryRows, type PerpHistoryRow } from "../lib/perpHistory.ts";
+import { parseFunding, parseLiquidations, perpHistoryRows, type Liquidations, type PerpHistoryRow } from "../lib/perpHistory.ts";
 import { createPerps } from "./perps.ts";
 import { createVenues, type PerpVenue } from "../venues/index.ts";
 import { perpHistoryHtml, perpPositionsHtml } from "./perpViews.ts";
@@ -542,6 +542,7 @@ export function startApp(opts: AppOptions = {}) {
     if (over.length) savePlans(plans().filter((x) => !over.some((p) => samePlan(x, p))));
   }
   let planBusy = false;
+  const sale = new Map<string, number>(); // what selling each planned trade would bring, from the last check
   async function checkPlans() {
     if (W.st !== "on") return;
     dropClosed();
@@ -553,12 +554,14 @@ export function startApp(opts: AppOptions = {}) {
         const s = W.subs.find((x) => x.id === p.sub);
         if (!s) continue; // another wallet's trade
         const save = (next: Plan) => savePlans(plans().map((x) => (samePlan(x, p) ? next : x)));
-        if (p.hit || !held(p, s.positions)) continue;
+        if (!held(p, s.positions)) continue;
         const [l, sh] = (await Promise.all([p.long, p.short].map((n) => client.call("public/get_ticker", { instrument_name: n })))).map(parseTicker);
         if (g !== gen) return;
         if (!l || !sh || !((l.bid || l.mark) > 0)) continue;
         // what selling now would bring, fees included, not the exchange's in-between price
         const pnl = p.n * ((l.bid || l.mark) - (sh.ask || sh.mark)) - p.exitFee - p.paid;
+        sale.set(planId(p), pnl);
+        if (p.hit) continue; // each trade alerts only once
         const side = reached(p, pnl), key = `${p.sub}|${p.long}|${p.short}`;
         if (side && near.get(key) === side) save({ ...p, hit: { side, pnl, seen: false } });
         if (side) near.set(key, side);
@@ -569,6 +572,7 @@ export function startApp(opts: AppOptions = {}) {
     } finally {
       planBusy = false;
       renderAlerts();
+      if (view === "portfolio" && g === gen) renderPortfolio();
     }
   }
   function renderAlerts() {
@@ -633,7 +637,7 @@ export function startApp(opts: AppOptions = {}) {
       if (el.value === el.defaultValue && !focused) return [];
       return [{ id, value: el.value, focused, sel: [el.selectionStart, el.selectionEnd] as const }];
     });
-    swap(port, portfolioHtml(optionView, NETWORKS[net].name, W.st === "on", { mainnet: net === "mainnet", maxCost: settings.maxCost, leverageCap: settings.leverageCap, leverageMax: LEVERAGE_UI_MAX, hasPositions: !!s?.positions.length, plans: plans().filter((p) => p.net === net && p.sub === s?.id), advanced: futuresOn() }));
+    swap(port, portfolioHtml(optionView, NETWORKS[net].name, W.st === "on", { mainnet: net === "mainnet", maxCost: settings.maxCost, leverageCap: settings.leverageCap, leverageMax: LEVERAGE_UI_MAX, hasPositions: !!s?.positions.length, plans: plans().filter((p) => p.net === net && p.sub === s?.id), saleNow: (p) => sale.get(planId(p)), advanced: futuresOn() }));
     if (s && W.st === "on" && futuresOn()) port.querySelector(".x-card")!.insertAdjacentHTML("afterend", perpPositionsHtml({ sub: s, triggers: portTrigSub === s.id ? portTriggers : [], tickers: perps.data().tk }));
     const st = (t: string) => {
       portMsg = t; // survives the re-render that follows every refresh
@@ -815,11 +819,11 @@ export function startApp(opts: AppOptions = {}) {
 
   // ---------- history ----------
   const hist = $("history");
-  const H = { spreads: [] as ClosedSpread[], singles: [] as LegSummary[], trades: [] as TradeRow[], orders: [] as OrderRow[], perps: [] as PerpHistoryRow[], perpTotal: 0, fundingError: null as string | null, note: null as string | null, loading: false, error: null as string | null, sub: null as number | null };
+  const H = { spreads: [] as ClosedSpread[], singles: [] as LegSummary[], trades: [] as TradeRow[], orders: [] as OrderRow[], perps: [] as PerpHistoryRow[], perpTotal: 0, liquidations: undefined as Liquidations | undefined, fundingError: null as string | null, note: null as string | null, loading: false, error: null as string | null, sub: null as number | null };
   function renderHistory() {
     const mine = H.sub === W.sel;
     swap(hist, historyHtml({ connected: W.st === "on", netName: NETWORKS[net].name, subId: W.sel, spreads: mine ? H.spreads : [], closedSingles: mine ? H.singles.filter((l) => !isPerpName(l.instrument)) : [], trades: mine ? H.trades : [], orders: mine ? H.orders : [], loading: H.loading, error: H.error, note: mine ? H.note : null }));
-    if (W.st === "on" && W.sel !== null && mine && (futuresOn() || H.perps.length)) hist.querySelector(".x-card")!.insertAdjacentHTML("afterend", perpHistoryHtml(H.perps, H.perpTotal, H.fundingError));
+    if (W.st === "on" && W.sel !== null && mine && (futuresOn() || H.perps.length)) hist.querySelector(".x-card")!.insertAdjacentHTML("afterend", perpHistoryHtml(H.perps, H.perpTotal, H.fundingError, H.liquidations));
   }
   async function loadHistory() {
     if (W.st !== "on" || W.sel === null) return renderHistory();
@@ -851,7 +855,15 @@ export function startApp(opts: AppOptions = {}) {
       }
       if (g !== gen) return;
       const ph = perpHistoryRows(trades, funding);
-      Object.assign(H, { trades, orders: parseOrders(o), spreads: cs.spreads, singles: cs.closedSingles, perps: ph.rows, perpTotal: ph.total, note, sub: id });
+      let liquidations: Liquidations | undefined;
+      if (ph.rows.length)
+        try {
+          liquidations = parseLiquidations(await client.call("public/get_liquidation_history", { subaccount_id: id, page_size: 100 }), id);
+        } catch (e) {
+          H.fundingError = "A liquidation fee, if there was one, is missing here: " + (e as Error).message;
+        }
+      if (g !== gen) return;
+      Object.assign(H, { trades, orders: parseOrders(o), spreads: cs.spreads, singles: cs.closedSingles, perps: ph.rows, perpTotal: ph.total - (liquidations?.fees ?? 0), liquidations, note, sub: id });
     } catch (e) {
       H.error = "Could not load history: " + (e as Error).message;
     }

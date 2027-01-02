@@ -5,7 +5,7 @@ import { escapeHtml as h, usd2 } from "../lib/format.ts";
 import { fundingApr, maxLossWords, moveTo, type PerpMarket, type PerpQuote, type PerpTicker } from "../lib/perp.ts";
 import type { Position } from "../lib/ticker.ts";
 import type { VenueAccount, VenueTrigger } from "../venues/types.ts";
-import type { PerpHistoryRow } from "../lib/perpHistory.ts";
+import type { PerpHistoryRow, Liquidations } from "../lib/perpHistory.ts";
 
 /** Price with enough digits for every perp: $2,568.57 · $25.31 · $0.1177. */
 export function perpPrice(v: number | null | undefined): string {
@@ -167,10 +167,12 @@ export function marginUsage(sub: Pick<VenueAccount, "value" | "maintenanceMargin
 export function perpPositionsHtml(m: PerpPortfolioModel): string {
   const perps = m.sub.positions.filter((p) => p.instrumentType === "perp" || /-PERP$/.test(p.instrument));
   const usage = marginUsage(m.sub);
+  // Derive refuses every order from an account it is liquidating; only a deposit ends it
+  const ownExit = !(m.sub.underLiquidation && (m.venue ?? "Derive") === "Derive");
   const level = usage === null ? "" : usage >= 0.8 ? "x-dn" : usage >= 0.5 ? "x-warn-t" : "x-up";
   const warn =
     m.sub.underLiquidation
-      ? `<p class="x-warn" id="marginWarn">This subaccount is being liquidated.</p>`
+      ? `<p class="x-warn" id="marginWarn">${h(m.venue ?? "Derive")} is liquidating this account: it is selling what you hold, because the loss got too big for the money in the account.${ownExit ? "" : " Until that ends, it refuses orders from you. Adding enough money stops it."}</p>`
       : usage !== null && usage >= 0.5
         ? `<p class="x-warn" id="marginWarn">${usage >= 0.8 ? "Danger: " : ""}${Math.round(usage * 100)}% of your maintenance margin is used. At 100% ${h(m.venue ?? "Derive")} liquidates. Add collateral or reduce positions.</p>`
         : "";
@@ -185,18 +187,20 @@ export function perpPositionsHtml(m: PerpPortfolioModel): string {
       `<td class="n">${h(perpPrice(p.averagePrice))}<br><small>${h(perpPrice(mark))}</small></td>` +
       `<td class="n ${p.unrealizedPnl < 0 ? "x-dn" : "x-up"}">${h(usd2(p.unrealizedPnl))}</td>` +
       `<td class="n ${funding < 0 ? "x-dn" : ""}" title="settled ${h(usd2(p.cumulativeFunding))}, pending ${h(usd2(p.pendingFunding))}">${h(usd2(funding))}</td>` +
-      `<td class="n${near ? " x-dn" : ""}">${p.liquidationPrice === null ? "none" : `${h(perpPrice(p.liquidationPrice))}<br><small>${h(pctSigned(dist))}</small>`}</td>` +
-      `<td class="x-acts"><button type="button" class="x-edit x-small" data-perp-close="${h(p.instrument)}">Close</button><button type="button" class="x-edit x-small" data-perp-half="${h(p.instrument)}">Close ½</button><button type="button" class="x-edit x-small" data-perp-flip="${h(p.instrument)}">Flip</button></td></tr>`
+      `<td class="n${near ? " x-dn" : ""}">${m.sub.underLiquidation ? "now" : p.liquidationPrice === null ? "none" : `${h(perpPrice(p.liquidationPrice))}<br><small>${h(pctSigned(dist))}</small>`}</td>` +
+      `<td class="x-acts">${ownExit ? `<button type="button" class="x-edit x-small" data-perp-close="${h(p.instrument)}">Close</button><button type="button" class="x-edit x-small" data-perp-half="${h(p.instrument)}">Close ½</button><button type="button" class="x-edit x-small" data-perp-flip="${h(p.instrument)}">Flip</button>` : ""}</td></tr>`
     );
   };
+  // when one of the pair closes the position, the exchange keeps the other one waiting
+  const loose = [...new Set(m.triggers.map((t) => t.instrument))].filter((n) => !perps.some((p) => p.instrument === n));
   const trig = m.triggers.length
     ? `<table class="x-tbl" id="perpTriggers"><thead><tr><th>Take-profit / stop-loss</th><th>Side</th><th>Trigger (mark)</th><th></th></tr></thead><tbody>${m.triggers
         .map((t) => `<tr><td><span class="x-mono">${h(t.instrument)}</span> ${h(t.triggerType === "takeprofit" ? "take-profit" : t.triggerType === "stoploss" ? "stop-loss" : t.triggerType)}</td><td>${h(t.direction)} ${t.amount}</td><td class="n">${h(perpPrice(t.triggerPrice))}</td><td><button type="button" class="x-edit x-small" data-cancel-trigger="${h(t.orderId)}">Cancel</button></td></tr>`)
-        .join("")}</tbody></table>`
+        .join("")}</tbody></table>${loose.length ? `<p class="x-warn" id="looseTriggers">Left over from a trade that is closed: ${loose.map(h).join(", ")}. Cancel it, or it can close your next ${loose.length === 1 ? "trade there" : "trades there"} at the old price.</p>` : ""}`
     : "";
   return (
     `<div class="x-card" id="perpPortfolio"><h2>${h(m.title ?? `Perpetuals · #${m.sub.id}`)}</h2>` +
-    (usage !== null ? `<p class="x-step" id="marginUsage">Margin used: <b class="${level}">${Math.round(usage * 100)}%</b> of maintenance · ${h(usd2(m.sub.maintenanceMargin))} left before liquidation</p>` : "") +
+    (usage !== null ? `<p class="x-step" id="marginUsage">Margin used: <b class="${level}">${Math.round(usage * 100)}%</b> of maintenance · ${m.sub.maintenanceMargin < 0 ? `${h(usd2(-m.sub.maintenanceMargin))} past the liquidation point` : `${h(usd2(m.sub.maintenanceMargin))} left before liquidation`}</p>` : "") +
     warn +
     (perps.length
       ? `<table class="x-tbl" id="perpPositions"><thead><tr><th>Position</th><th>Entry / mark</th><th>Unrealised</th><th>Funding</th><th>Liquidation</th><th></th></tr></thead><tbody>${perps.map(row).join("")}</tbody></table>`
@@ -208,7 +212,7 @@ export function perpPositionsHtml(m: PerpPortfolioModel): string {
 
 // ---------- history ----------
 
-export function perpHistoryHtml(rows: PerpHistoryRow[], total: number, fundingError: string | null): string {
+export function perpHistoryHtml(rows: PerpHistoryRow[], total: number, fundingError: string | null, liq?: Liquidations): string {
   if (!rows.length) return `<div class="x-card" id="perpHistory"><h2>Perpetuals</h2><p class="x-empty">No perp trades yet.</p>${fundingError ? `<p class="x-warn">${h(fundingError)}</p>` : ""}</div>`;
   const cls = (v: number) => (v >= 0 ? "x-pnl-pos" : "x-pnl-neg");
   return (
@@ -217,7 +221,7 @@ export function perpHistoryHtml(rows: PerpHistoryRow[], total: number, fundingEr
         (r) =>
           `<tr><td><span class="x-mono">${h(r.instrument)}</span>${Math.abs(r.size) > 1e-12 ? `<br><small>${r.size > 0 ? "long" : "short"} ${Math.abs(r.size)} still open</small>` : ""}</td><td class="n">${r.trades}</td><td class="n ${cls(r.realized)}">${h(usd2(r.realized))}</td><td class="n">${h(usd2(r.fees))}</td><td class="n ${cls(r.funding)}">${h(usd2(r.funding))}</td><td class="n ${cls(r.net)}">${h(usd2(r.net))}</td></tr>`,
       )
-      .join("")}</tbody></table><p class="x-step" id="perpPnlTotal">Perps realised after fees and funding: <b class="${cls(total)}">${h(usd2(total))}</b></p>${fundingError ? `<p class="x-warn">${h(fundingError)}</p>` : ""}</div>`
+      .join("")}</tbody></table>${liq && liq.fees > 0 ? `<p class="x-step" id="perpLiqFee">Liquidation fee: <b class="x-pnl-neg">${h(usd2(-liq.fees))}</b></p>` : ""}${liq?.sold ? `<p class="x-warn">A liquidation sold part of this account. What it sold may be missing from this list.</p>` : ""}<p class="x-step" id="perpPnlTotal">Perps realised after ${liq && liq.fees > 0 ? "all fees" : "fees"} and funding: <b class="${cls(total)}">${h(usd2(total))}</b></p>${fundingError ? `<p class="x-warn">${h(fundingError)}</p>` : ""}</div>`
   );
 }
 

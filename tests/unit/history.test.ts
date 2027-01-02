@@ -46,6 +46,42 @@ describe("history parsing", () => {
     expect(open.map((l) => l.net)).toEqual([0.5, -0.5]);
   });
 
+  it("two spreads that share a contract stay two rows, with Derive's own numbers", () => {
+    // practice account, 2027-01-01: 1600/1700 x 0.94 and 1600/1800 x 0.60, sold one after the other
+    const [A, B, C] = ["ETH-20270129-1600-C", "ETH-20270129-1700-C", "ETH-20270129-1800-C"];
+    const t = (instrument: string, direction: "buy" | "sell", amount: number, price: number, i: number) => tr({ instrument, direction, amount, price }, i);
+    const open = [t(A, "buy", 0.94, 118.3, 0), t(B, "sell", 0.94, 70, 1), t(A, "buy", 0.6, 118.4, 2), t(C, "sell", 0.6, 40, 3)];
+    const closed = [t(B, "buy", 0.94, 74, 4), t(A, "sell", 0.94, 114, 5), t(C, "buy", 0.6, 44, 6), t(A, "sell", 0.6, 114, 7)];
+    const r = closedSpreads([...open, ...closed]);
+    expect(r.closedSingles).toEqual([]);
+    expect(r.spreads.map((s) => [s.short.instrument, +s.size.toFixed(6), +s.pnl.toFixed(4)])).toEqual([[C, 0.6, -5.04], [B, 0.94, -7.802]]);
+    // held to the end instead: one payout for the combined amount
+    const end = settledAsTrades(open, [{ instrument: A, amount: 1.54, value: 154, expiry: 9e6 }, { instrument: B, amount: -0.94, value: 0, expiry: 9e6 }, { instrument: C, amount: -0.6, value: 0, expiry: 9e6 }]);
+    expect(end.unknown).toEqual([]);
+    const held = closedSpreads([...open, ...end.closing]);
+    expect(held.closedSingles).toEqual([]);
+    expect(held.spreads).toHaveLength(2);
+    expect(held.spreads.every((s) => s.heldToEnd)).toBe(true);
+  });
+
+  it("reads Derive's own settlement record (practice account, 2 January 2027)", () => {
+    const end = { expiry: 1798876800, settlement_price: "46782.522429066358", subaccount_id: 92029 };
+    const L = "BTC-20270102-49500-P", S = "BTC-20270102-48500-P";
+    const raw = {
+      settlements: [
+        { ...end, amount: "0.0696", instrument_name: L, option_settlement_pnl: "159.260582731228", settlement_value: "189.136438936981" },
+        { ...end, amount: "-0.0696", instrument_name: S, option_settlement_pnl: "-114.338138936981", settlement_value: "-119.536438936982" },
+      ],
+    };
+    // entry prices and fees implied by Derive's P&L with and without fees
+    const open = [tr({ instrument: L, direction: "buy", amount: 0.0696, price: 413, fee: 1.131056205753 }, 0), tr({ instrument: S, direction: "sell", amount: 0.0696, price: 87, fee: 0.856899999999 }, 1)];
+    const r = closedSpreads([...open, ...settledAsTrades(open, parseSettlements(raw)).closing]);
+    expect(r.closedSingles).toEqual([]);
+    expect(r.spreads).toHaveLength(1);
+    expect(r.spreads[0]!.heldToEnd).toBe(true);
+    expect(r.spreads[0]!.pnl).toBeCloseTo(159.260582731228 - 114.338138936981, 1); // the app showed $44.92
+  });
+
   it("legs that are still open are not counted as closed", () => {
     const { spreads, open } = closedSpreads([tr({ instrument: "A-20261016-1-C", direction: "buy", price: 1, amount: 1 }, 0), tr({ instrument: "A-20261016-2-C", direction: "sell", price: 0.5, amount: 1 }, 1)]);
     expect(spreads).toEqual([]);
