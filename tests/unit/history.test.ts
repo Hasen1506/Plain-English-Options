@@ -64,6 +64,24 @@ describe("history parsing", () => {
     expect(held.spreads.every((s) => s.heldToEnd)).toBe(true);
   });
 
+  it("reads Derive's own settlement record (practice account, 2 January 2027)", () => {
+    const end = { expiry: 1798876800, settlement_price: "46782.522429066358", subaccount_id: 92029 };
+    const L = "BTC-20270102-49500-P", S = "BTC-20270102-48500-P";
+    const raw = {
+      settlements: [
+        { ...end, amount: "0.0696", instrument_name: L, option_settlement_pnl: "159.260582731228", settlement_value: "189.136438936981" },
+        { ...end, amount: "-0.0696", instrument_name: S, option_settlement_pnl: "-114.338138936981", settlement_value: "-119.536438936982" },
+      ],
+    };
+    // entry prices and fees implied by Derive's P&L with and without fees
+    const open = [tr({ instrument: L, direction: "buy", amount: 0.0696, price: 413, fee: 1.131056205753 }, 0), tr({ instrument: S, direction: "sell", amount: 0.0696, price: 87, fee: 0.856899999999 }, 1)];
+    const r = closedSpreads([...open, ...settledAsTrades(open, parseSettlements(raw)).closing]);
+    expect(r.closedSingles).toEqual([]);
+    expect(r.spreads).toHaveLength(1);
+    expect(r.spreads[0]!.heldToEnd).toBe(true);
+    expect(r.spreads[0]!.pnl).toBeCloseTo(159.260582731228 - 114.338138936981, 1); // the app showed $44.92
+  });
+
   it("legs that are still open are not counted as closed", () => {
     const { spreads, open } = closedSpreads([tr({ instrument: "A-20261016-1-C", direction: "buy", price: 1, amount: 1 }, 0), tr({ instrument: "A-20261016-2-C", direction: "sell", price: 0.5, amount: 1 }, 1)]);
     expect(spreads).toEqual([]);

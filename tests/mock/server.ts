@@ -390,6 +390,8 @@ function privateAnswer(method: string, p: Record<string, unknown>, ctx: Conn): u
       const [o] = s.triggers.splice(i, 1);
       return { ...o, order_status: "cancelled" };
     }
+    case "public/get_liquidation_history":
+      return { auctions: [], pagination: { num_pages: 1, count: 0 } };
     case "private/get_funding_history": {
       const s = subOf(p.subaccount_id);
       return { events: [...s.perpTraded].map((n, k) => ({ subaccount_id: s.id, instrument_name: n, funding: "-0.0123", pnl: "0", timestamp: RECORDED_AT - 3_600_000 * (k + 1), batch_status: "Settled", batch_uuid: "mock" })), pagination: { num_pages: 1, count: s.perpTraded.size } };

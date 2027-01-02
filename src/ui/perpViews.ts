@@ -5,7 +5,7 @@ import { escapeHtml as h, usd2 } from "../lib/format.ts";
 import { fundingApr, maxLossWords, moveTo, type PerpMarket, type PerpQuote, type PerpTicker } from "../lib/perp.ts";
 import type { Position } from "../lib/ticker.ts";
 import type { VenueAccount, VenueTrigger } from "../venues/types.ts";
-import type { PerpHistoryRow } from "../lib/perpHistory.ts";
+import type { PerpHistoryRow, Liquidations } from "../lib/perpHistory.ts";
 
 /** Price with enough digits for every perp: $2,568.57 · $25.31 · $0.1177. */
 export function perpPrice(v: number | null | undefined): string {
@@ -212,7 +212,7 @@ export function perpPositionsHtml(m: PerpPortfolioModel): string {
 
 // ---------- history ----------
 
-export function perpHistoryHtml(rows: PerpHistoryRow[], total: number, fundingError: string | null): string {
+export function perpHistoryHtml(rows: PerpHistoryRow[], total: number, fundingError: string | null, liq?: Liquidations): string {
   if (!rows.length) return `<div class="x-card" id="perpHistory"><h2>Perpetuals</h2><p class="x-empty">No perp trades yet.</p>${fundingError ? `<p class="x-warn">${h(fundingError)}</p>` : ""}</div>`;
   const cls = (v: number) => (v >= 0 ? "x-pnl-pos" : "x-pnl-neg");
   return (
@@ -221,7 +221,7 @@ export function perpHistoryHtml(rows: PerpHistoryRow[], total: number, fundingEr
         (r) =>
           `<tr><td><span class="x-mono">${h(r.instrument)}</span>${Math.abs(r.size) > 1e-12 ? `<br><small>${r.size > 0 ? "long" : "short"} ${Math.abs(r.size)} still open</small>` : ""}</td><td class="n">${r.trades}</td><td class="n ${cls(r.realized)}">${h(usd2(r.realized))}</td><td class="n">${h(usd2(r.fees))}</td><td class="n ${cls(r.funding)}">${h(usd2(r.funding))}</td><td class="n ${cls(r.net)}">${h(usd2(r.net))}</td></tr>`,
       )
-      .join("")}</tbody></table><p class="x-step" id="perpPnlTotal">Perps realised after fees and funding: <b class="${cls(total)}">${h(usd2(total))}</b></p>${fundingError ? `<p class="x-warn">${h(fundingError)}</p>` : ""}</div>`
+      .join("")}</tbody></table>${liq && liq.fees > 0 ? `<p class="x-step" id="perpLiqFee">Liquidation fee: <b class="x-pnl-neg">${h(usd2(-liq.fees))}</b></p>` : ""}${liq?.sold ? `<p class="x-warn">A liquidation sold part of this account. What it sold may be missing from this list.</p>` : ""}<p class="x-step" id="perpPnlTotal">Perps realised after ${liq && liq.fees > 0 ? "all fees" : "fees"} and funding: <b class="${cls(total)}">${h(usd2(total))}</b></p>${fundingError ? `<p class="x-warn">${h(fundingError)}</p>` : ""}</div>`
   );
 }
 

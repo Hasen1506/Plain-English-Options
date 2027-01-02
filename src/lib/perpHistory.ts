@@ -74,3 +74,15 @@ export function perpHistoryRows(trades: TradeRow[], funding: FundingEvent[]): { 
   for (const [inst, v] of Object.entries(f)) if (!rows.some((r) => r.instrument === inst)) rows.push({ instrument: inst, trades: 0, volume: 0, realized: 0, fees: 0, size: 0, entry: 0, exchangeRealized: null, firstAt: 0, lastAt: 0, funding: v, net: v });
   return { rows, total: rows.reduce((s, r) => s + r.net, 0) };
 }
+
+export interface Liquidations {
+  fees: number; // taken from the account when a liquidation starts, even if it is stopped
+  sold: boolean; // someone bid, so part of the account was sold outside the normal trades
+}
+
+/** public/get_liquidation_history for one account. The fee is not part of any trade or funding record. */
+export function parseLiquidations(raw: unknown, subaccountId: number): Liquidations {
+  const list = typeof raw === "object" && raw !== null && Array.isArray((raw as { auctions?: unknown }).auctions) ? (raw as { auctions: Record<string, unknown>[] }).auctions : [];
+  const mine = list.filter((a) => Number(a?.subaccount_id) === subaccountId);
+  return { fees: mine.reduce((s, a) => s + (Number(a.fee) || 0), 0), sold: mine.some((a) => Array.isArray(a.bids) && a.bids.length > 0) };
+}

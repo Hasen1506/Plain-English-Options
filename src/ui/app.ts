@@ -13,7 +13,7 @@ import { parseLeverageCap, parseMaxCost } from "../lib/guards.ts";
 import { cancelEverything, closeAll, type KillLeg } from "../net/perpTrader.ts";
 import { isPerpName } from "../lib/perp.ts";
 import type { VenueTrigger } from "../venues/types.ts";
-import { parseFunding, perpHistoryRows, type PerpHistoryRow } from "../lib/perpHistory.ts";
+import { parseFunding, parseLiquidations, perpHistoryRows, type Liquidations, type PerpHistoryRow } from "../lib/perpHistory.ts";
 import { createPerps } from "./perps.ts";
 import { createVenues, type PerpVenue } from "../venues/index.ts";
 import { perpHistoryHtml, perpPositionsHtml } from "./perpViews.ts";
@@ -819,11 +819,11 @@ export function startApp(opts: AppOptions = {}) {
 
   // ---------- history ----------
   const hist = $("history");
-  const H = { spreads: [] as ClosedSpread[], singles: [] as LegSummary[], trades: [] as TradeRow[], orders: [] as OrderRow[], perps: [] as PerpHistoryRow[], perpTotal: 0, fundingError: null as string | null, note: null as string | null, loading: false, error: null as string | null, sub: null as number | null };
+  const H = { spreads: [] as ClosedSpread[], singles: [] as LegSummary[], trades: [] as TradeRow[], orders: [] as OrderRow[], perps: [] as PerpHistoryRow[], perpTotal: 0, liquidations: undefined as Liquidations | undefined, fundingError: null as string | null, note: null as string | null, loading: false, error: null as string | null, sub: null as number | null };
   function renderHistory() {
     const mine = H.sub === W.sel;
     swap(hist, historyHtml({ connected: W.st === "on", netName: NETWORKS[net].name, subId: W.sel, spreads: mine ? H.spreads : [], closedSingles: mine ? H.singles.filter((l) => !isPerpName(l.instrument)) : [], trades: mine ? H.trades : [], orders: mine ? H.orders : [], loading: H.loading, error: H.error, note: mine ? H.note : null }));
-    if (W.st === "on" && W.sel !== null && mine && (futuresOn() || H.perps.length)) hist.querySelector(".x-card")!.insertAdjacentHTML("afterend", perpHistoryHtml(H.perps, H.perpTotal, H.fundingError));
+    if (W.st === "on" && W.sel !== null && mine && (futuresOn() || H.perps.length)) hist.querySelector(".x-card")!.insertAdjacentHTML("afterend", perpHistoryHtml(H.perps, H.perpTotal, H.fundingError, H.liquidations));
   }
   async function loadHistory() {
     if (W.st !== "on" || W.sel === null) return renderHistory();
@@ -855,7 +855,15 @@ export function startApp(opts: AppOptions = {}) {
       }
       if (g !== gen) return;
       const ph = perpHistoryRows(trades, funding);
-      Object.assign(H, { trades, orders: parseOrders(o), spreads: cs.spreads, singles: cs.closedSingles, perps: ph.rows, perpTotal: ph.total, note, sub: id });
+      let liquidations: Liquidations | undefined;
+      if (ph.rows.length)
+        try {
+          liquidations = parseLiquidations(await client.call("public/get_liquidation_history", { subaccount_id: id, page_size: 100 }), id);
+        } catch (e) {
+          H.fundingError = "A liquidation fee, if there was one, is missing here: " + (e as Error).message;
+        }
+      if (g !== gen) return;
+      Object.assign(H, { trades, orders: parseOrders(o), spreads: cs.spreads, singles: cs.closedSingles, perps: ph.rows, perpTotal: ph.total - (liquidations?.fees ?? 0), liquidations, note, sub: id });
     } catch (e) {
       H.error = "Could not load history: " + (e as Error).message;
     }
