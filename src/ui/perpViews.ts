@@ -167,10 +167,12 @@ export function marginUsage(sub: Pick<VenueAccount, "value" | "maintenanceMargin
 export function perpPositionsHtml(m: PerpPortfolioModel): string {
   const perps = m.sub.positions.filter((p) => p.instrumentType === "perp" || /-PERP$/.test(p.instrument));
   const usage = marginUsage(m.sub);
+  // Derive refuses every order from an account it is liquidating; only a deposit ends it
+  const ownExit = !(m.sub.underLiquidation && (m.venue ?? "Derive") === "Derive");
   const level = usage === null ? "" : usage >= 0.8 ? "x-dn" : usage >= 0.5 ? "x-warn-t" : "x-up";
   const warn =
     m.sub.underLiquidation
-      ? `<p class="x-warn" id="marginWarn">${h(m.venue ?? "Derive")} is liquidating this account: it is selling what you hold, because the loss got too big for the money in the account.</p>`
+      ? `<p class="x-warn" id="marginWarn">${h(m.venue ?? "Derive")} is liquidating this account: it is selling what you hold, because the loss got too big for the money in the account.${ownExit ? "" : " Until that ends, it refuses orders from you. Adding enough money stops it."}</p>`
       : usage !== null && usage >= 0.5
         ? `<p class="x-warn" id="marginWarn">${usage >= 0.8 ? "Danger: " : ""}${Math.round(usage * 100)}% of your maintenance margin is used. At 100% ${h(m.venue ?? "Derive")} liquidates. Add collateral or reduce positions.</p>`
         : "";
@@ -186,7 +188,7 @@ export function perpPositionsHtml(m: PerpPortfolioModel): string {
       `<td class="n ${p.unrealizedPnl < 0 ? "x-dn" : "x-up"}">${h(usd2(p.unrealizedPnl))}</td>` +
       `<td class="n ${funding < 0 ? "x-dn" : ""}" title="settled ${h(usd2(p.cumulativeFunding))}, pending ${h(usd2(p.pendingFunding))}">${h(usd2(funding))}</td>` +
       `<td class="n${near ? " x-dn" : ""}">${m.sub.underLiquidation ? "now" : p.liquidationPrice === null ? "none" : `${h(perpPrice(p.liquidationPrice))}<br><small>${h(pctSigned(dist))}</small>`}</td>` +
-      `<td class="x-acts"><button type="button" class="x-edit x-small" data-perp-close="${h(p.instrument)}">Close</button><button type="button" class="x-edit x-small" data-perp-half="${h(p.instrument)}">Close ½</button><button type="button" class="x-edit x-small" data-perp-flip="${h(p.instrument)}">Flip</button></td></tr>`
+      `<td class="x-acts">${ownExit ? `<button type="button" class="x-edit x-small" data-perp-close="${h(p.instrument)}">Close</button><button type="button" class="x-edit x-small" data-perp-half="${h(p.instrument)}">Close ½</button><button type="button" class="x-edit x-small" data-perp-flip="${h(p.instrument)}">Flip</button>` : ""}</td></tr>`
     );
   };
   // when one of the pair closes the position, the exchange keeps the other one waiting

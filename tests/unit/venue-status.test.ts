@@ -37,6 +37,8 @@ describe("an account that is being liquidated", () => {
     const pos = { instrument: "ETH-PERP", instrumentType: "perp", amount: 0.359, averagePrice: 1609.97, markPrice: 1568.6, unrealizedPnl: -14.85, cumulativeFunding: -0.07, pendingFunding: 0, liquidationPrice: null };
     const html = perpPositionsHtml({ sub: { id: 1, value: 22.43, maintenanceMargin: -5.73, underLiquidation: true, positions: [pos] } as never, triggers: [], tickers: {} });
     expect(html).toContain("Derive is liquidating this account");
+    expect(html).toContain("Adding enough money stops it");
+    expect(html).not.toContain("data-perp-close"); // Derive answers 11027 "Subaccount undergoing liquidation"
     expect(html).toContain("$5.73 past the liquidation point");
     expect(html).toContain(">now</td>");
     expect(html).not.toContain("left before liquidation");
